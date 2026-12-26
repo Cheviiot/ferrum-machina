@@ -1723,6 +1723,9 @@ fn load_strings(game: &Game, level: &str) -> HashMap<String, String> {
             }
         }
     }
+    // Кроссплатформенный форк: в данных оригинала подпись выхода из игры — «Выйти в Windows»;
+    // заменяем на «Выйти из игры» (своя строка движка, переводится в ferrum-machina_strings*.xml).
+    out.insert("Quit to Windows".into(), crate::strings::tr("fm.quit_to_desktop").to_string());
     out
 }
 

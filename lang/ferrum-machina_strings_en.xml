@@ -87,6 +87,7 @@
 	<string id="sound.device_default" value="System default" />
 	<string id="game.fov" value="Field of view: {v}°" />
 	<string id="newgame.title" value="New game" />
+	<string id="fm.quit_to_desktop" value="Quit Game" />
 	<string id="newgame.start" value="Start" />
 	<string id="console.no_map" value="No map {name}" />
 	<string id="console.no_scripts" value="Scripts are not loaded" />

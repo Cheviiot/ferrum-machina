@@ -42,6 +42,8 @@
   игры и модов работают на Linux. `Game::locate` ищет игру в `EXM_GAME`, `--game`, текущей папке/предках
   exe (десктоп) и в app-specific каталогах Android (`android_game_dirs`).
 - **Иконка окна** — из `ferrum-machina.ico` на всех ОС (на Windows также встроена в exe ресурсом).
+- **Строки оригинала**: подпись выхода в меню игры из данных (`Quit to Windows` — «Выйти в Windows») заменяется
+  своей строкой движка `fm.quit_to_desktop` — «Выйти из игры» (англ. «Quit Game»).
 - **Имя машины** для Lua `GetComputerName` — `COMPUTERNAME` (Windows) / `HOSTNAME` (Unix), без
   Win32 API.
 - **Зависимости**: crate `windows` и `windows-sys` удалены из Cargo.toml совсем. На Windows остались

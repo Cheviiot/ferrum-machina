@@ -108,6 +108,8 @@ pub const STRINGS: &[(&str, &str)] = &[
     ("game.fov", "Угол обзора: {v}°"),
     // Окно «Новая игра».
     ("newgame.title", "Новая игра"),
+    // Подпись выхода в меню игры (в данных оригинала — «Выйти в Windows»).
+    ("fm.quit_to_desktop", "Выйти из игры"),
     ("newgame.start", "Начать"),
     ("console.no_map", "Нет карты {name}"),
     ("console.no_scripts", "Скрипты не загружены"),
