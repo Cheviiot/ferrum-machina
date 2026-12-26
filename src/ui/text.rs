@@ -423,8 +423,12 @@ fn ttf(face: &str, height: f32, style: u32) -> Option<Font> {
 }
 
 #[cfg(not(windows))]
-fn ttf(_face: &str, _height: f32, _style: u32) -> Option<Font> {
-    None
+mod unix_font;
+
+/// Шрифт Windows на Linux/Unix: файл подбирает fontconfig, растеризует `ab_glyph` (`unix_font`).
+#[cfg(not(windows))]
+fn ttf(face: &str, height: f32, style: u32) -> Option<Font> {
+    unix_font::ttf(face, height, style)
 }
 
 /// Знаки строки, которые рисуются, с цветом каждого (разметка `GetTextExtent`/`DrawStringRelClip`).
@@ -685,5 +689,22 @@ mod tests {
         with_derived.insert(0, pick(1080.0 / 768.0));
         let again = bitmap_font_at(&with_derived, "SM_Tahoma", 16.0, 1080.0 / 768.0).unwrap();
         assert!((char_width(&again, 'A') - 16.0 / 12.0 * 8.0).abs() < 1e-3);
+    }
+
+    /// Системный шрифт на Linux: файл находится через fontconfig, знаки растеризуются в страницу `mem:font/…`.
+    #[cfg(not(windows))]
+    #[test]
+    fn unix_system_font_has_latin_and_cyrillic() {
+        let Some(font) = ttf("Arial", 12.0, 0) else {
+            eprintln!("системные шрифты не найдены — проверка шрифта пропущена");
+            return;
+        };
+        assert!(!font.pages.is_empty());
+        assert!(font.glyph('A').is_some(), "нет латинской A");
+        assert!(font.glyph('а').is_some(), "нет кириллической а");
+        assert!(char_width(&font, 'A') > 0.0);
+        assert!(line_height(&font) > 0.0);
+        let bold = ttf("Arial", 12.0, 1).expect("жирный Arial");
+        assert!(char_width(&bold, 'A') > 0.0);
     }
 }

@@ -29,6 +29,10 @@ rapier3d = "0.22"
 wgpu = "24"
 winit = "0.30"
 
+# Шрифты окон на Linux/Unix: подбор файла через fontconfig и растеризация `ab_glyph` (на Windows — GDI).
+[target.'cfg(not(windows))'.dependencies]
+ab_glyph = "0.2"
+
 # Шрифты окон — растеризация TTF средствами Windows (GDI), как в `Font::CreateFromTtf` оригинала; буфер обмена консоли.
 [target.'cfg(windows)'.dependencies]
 naga = { version = "24", features = ["spv-in", "wgsl-out"] }
