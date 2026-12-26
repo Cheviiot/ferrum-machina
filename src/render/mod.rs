@@ -40,9 +40,7 @@ mod vclouds;
 pub(crate) use vclouds::CloudProfile;
 mod particles;
 mod post;
-#[cfg(windows)]
 mod dx9;
-#[cfg(windows)]
 mod game_material;
 mod lens;
 pub mod ui;
@@ -355,14 +353,12 @@ struct MeshGpu {
     /// Номер меша в модели `.gam` (анимация пересчитывает его вершины).
     source: usize,
     node: i32,
-    #[cfg(windows)]
     tangents: Option<wgpu::Buffer>,
 }
 
 impl MeshGpu {
     fn write_vertices(&self, queue: &wgpu::Queue, vertices: &[gam::Vertex], source: &gam::Mesh) {
         queue.write_buffer(&self.vertices, 0, bytemuck::cast_slice(vertices));
-        #[cfg(windows)]
         if let Some(tangents) = &self.tangents {
             queue.write_buffer(tangents, 0, bytemuck::cast_slice(&game_material::tangents(vertices, &source.indices)));
         }
@@ -499,7 +495,6 @@ struct MaterialGpu {
     sway: bool,
     /// Шейдер Skinned (`extra.y`): цвет — краска диффуза под картой деталей (`views[1]`); его берут и лучи (№229).
     skinned: bool,
-    #[cfg(windows)]
     game: Option<game_material::Material>,
 }
 
@@ -579,7 +574,6 @@ struct Preview {
     depth: wgpu::TextureView,
     resolve: wgpu::TextureView,
     globals: wgpu::Buffer,
-    #[cfg(windows)]
     game_globals: Globals,
     bind: Option<wgpu::BindGroup>,
     /// Модели окна: ключ, буфер экземпляра, свои меши анимированной модели.
@@ -595,7 +589,6 @@ struct Preview {
 struct PreviewItem {
     key: ModelKey,
     instances: wgpu::Buffer,
-    #[cfg(windows)]
     world: Mat4,
     own: Option<Vec<MeshGpu>>,
     logo: Option<usize>,
@@ -734,7 +727,6 @@ fn group_commands<'a>(
         group.iter().zip(visible).filter(|(_, ranges)| !ranges.is_empty()).flat_map(move |(model, ranges)| {
             model.meshes.iter().filter_map(move |mesh| {
                 let material = &model.materials[mesh.material];
-                #[cfg(windows)]
                 if game_target.is_some_and(|target| material.game.as_ref().is_some_and(|game| game.available(mesh, target))) {
                     return None;
                 }
@@ -1623,11 +1615,9 @@ impl MaterialFactory<'_> {
             .filter(|&(_, mesh, v, material)| v && !mesh.indices.is_empty() && material < materials.len())
             .map(|(source, mesh, _, material)| {
                 let (vertices, indices) = buffers[source].get_or_insert_with(|| (vertex_buffer(self.device, &mesh.vertices), index_buffer(self.device, &mesh.indices))).clone();
-                #[cfg(windows)]
                 let tangents = materials[material].game.as_ref().filter(|game| game.wants_tangents())
                     .map(|_| vertex_buffer(self.device, &game_material::tangents(&mesh.vertices, &mesh.indices)));
                 MeshGpu { vertices, indices, index_count: mesh.indices.len() as u32, material, source, node: mesh.node,
-                    #[cfg(windows)]
                     tangents,
                 }
             })
@@ -1758,7 +1748,6 @@ impl MaterialFactory<'_> {
                 foliage: cutout && sway && shade == [0.0; 4] && light == [0.0; 4],
                 sway,
                 skinned,
-                #[cfg(windows)]
                 game: if lit { game_material::Material::load(self, model, mat, stats) } else { None },
             }
         }
@@ -2131,7 +2120,6 @@ impl Renderer {
         // `Level::Load`: ключ `CUBEMAP` уровня, пусто — `lobbycube.dds`.
         let level_cube = game.resolve(level.keys.get("CUBEMAP").map(|s| s.trim()).filter(|s| !s.is_empty()).unwrap_or("data/models/textures/lobbycube.dds"));
         let mut textures = TextureCache { map: HashMap::new(), white, flat, cube, cubes: HashMap::new(), level_cube,
-            #[cfg(windows)]
             game_fx: HashMap::new(),
         };
         // Логотипы группировок (`MeshMaterialManager::Init`): модель скинов-логотипов и группировка → логотип.
@@ -2894,7 +2882,6 @@ impl Renderer {
                     depth: attachment(&self.device, DEPTH_FORMAT, px.0, px.1, self.samples),
                     resolve,
                     globals,
-                    #[cfg(windows)]
                     game_globals: self.globals,
                     bind: None,
                     items: Vec::new(),
@@ -2935,7 +2922,6 @@ impl Renderer {
                                         d.deform(&mut v);
                                     }
                                     g.vertices = vertex_buffer(&self.device, &v);
-                                    #[cfg(windows)]
                                     if g.tangents.is_some() {
                                         g.tangents = Some(vertex_buffer(&self.device, &game_material::tangents(&v, &src.indices)));
                                     }
@@ -2961,7 +2947,6 @@ impl Renderer {
                     .map(|belong| self.belong_logos.get(&belong).copied().unwrap_or(0))
                     .filter(|&logo| self.logo_material(game, logo).is_some());
                 items.push(PreviewItem { key, instances: buffer, own: meshes, logo,
-                    #[cfg(windows)]
                     world: it.matrix,
                 });
                 // Декали части — за её матрицей в окне (`DecalsList::Render` узла-ребёнка части).
@@ -3055,7 +3040,6 @@ impl Renderer {
             p.items = items;
             p.own = keep_own;
             p.decal_draws = decal_draws;
-            #[cfg(windows)]
             { p.game_globals = g; }
         }
     }
@@ -3097,7 +3081,6 @@ impl Renderer {
                         if material.two_sided != two_sided {
                             continue;
                         }
-                        #[cfg(windows)]
                         if let Some(game) = material.game.as_ref().filter(|game| game.ready(mesh)) {
                             if game.draw(&mut pass, &self.device, SCENE_FORMAT, self.samples, mesh, std::iter::once(item.world), &p.game_globals) {
                                 pass.set_pipeline(if two_sided { &self.model_pipeline_two_sided } else { &self.model_pipeline });
@@ -5269,7 +5252,6 @@ impl Renderer {
                         t.mark_pass(&mut pass, label);
                     }
                 }
-                #[cfg(windows)]
                 if gi != 2 {
                     game_material::draw(&mut pass, &self.device, SCENE_FORMAT, self.samples, group, &visible[first..],
                         (gi == 1).then_some(self.dynamic_world.as_slice()), &self.globals);
@@ -5665,7 +5647,6 @@ struct TextureCache {
     cubes: HashMap<PathBuf, wgpu::TextureView>,
     /// Кубическая карта уровня (`CUBEMAP` в `.ssl`, по умолчанию `lobbycube.dds`) — всем отражающим материалам.
     level_cube: PathBuf,
-    #[cfg(windows)]
     game_fx: HashMap<String, Option<std::sync::Arc<game_material::Program>>>,
 }
 

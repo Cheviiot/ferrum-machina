@@ -12,12 +12,6 @@ pub(super) struct GameBloom {
 }
 
 impl GameBloom {
-    #[cfg(not(windows))]
-    pub(super) fn load(_: &Device, _: &crate::game::Game, _: TextureFormat, _: (u32, u32)) -> Option<Self> {
-        None
-    }
-
-    #[cfg(windows)]
     pub(super) fn load(device: &Device, game: &crate::game::Game, format: TextureFormat, size: (u32, u32)) -> Option<Self> {
         let path = game.resolve("data/shaders/post_composite_ps20.asm");
         if !path.is_file() { return None; }
@@ -30,7 +24,6 @@ impl GameBloom {
         }
     }
 
-    #[cfg(windows)]
     fn compile(device: &Device, path: &std::path::Path, format: TextureFormat, (width, height): (u32, u32)) -> anyhow::Result<Self> {
         let (mut shader, registers) = super::super::dx9::assemble(path)?;
         let mut bindings = Vec::new();

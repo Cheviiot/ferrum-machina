@@ -699,6 +699,7 @@ dependencies = [
  "glam",
  "image",
  "lewton",
+ "libloading",
  "mimalloc",
  "mlua",
  "mojoshader",
