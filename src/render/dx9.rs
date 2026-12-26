@@ -14,7 +14,7 @@ mod windows_dx9 {
     use std::ffi::{c_void, CStr};
     use std::os::windows::ffi::OsStrExt;
     use windows::core::HRESULT;
-    use windows::Win32::Graphics::Direct3D::Fxc::{D3DCOMPILE_ENABLE_BACKWARDS_COMPATIBILITY, D3DCOMPILE_NO_PRESHADER, ID3DBlob};
+    use windows::Win32::Graphics::Direct3D::{Fxc::{D3DCOMPILE_ENABLE_BACKWARDS_COMPATIBILITY, D3DCOMPILE_NO_PRESHADER}, ID3DBlob};
 
     #[link(name = "kernel32")]
     extern "system" {
