@@ -125,13 +125,14 @@ impl Layout {
         let fire_center = (width - height * 0.155, height * 0.72);
         let fire_radius = height * 0.084;
         let arc = height * 0.215;
-        let small = height * 0.050;
+        let small = height * 0.054;
         let mut buttons = Vec::new();
         // Служебные — ровным рядком слева под миникартой (справа сверху их перекрывал спидометр HUD).
+        // Размер — не меньше ~116 px в 1080p: удобная цель для пальца.
         for (i, button) in [Button::Inventory, Button::Map, Button::Menu].into_iter().enumerate() {
-            buttons.push((button, (height * (0.06 + 0.108 * i as f32), height * 0.225), height * 0.042));
+            buttons.push((button, (height * (0.06 + 0.118 * i as f32), height * 0.225), height * 0.048));
         }
-        for (button, deg) in [(Button::Camera, 185.0f32), (Button::Handbrake, 222.0), (Button::Horn, 258.0)] {
+        for (button, deg) in [(Button::Camera, 183.0f32), (Button::Handbrake, 222.0), (Button::Horn, 261.0)] {
             let a = deg.to_radians();
             buttons.push((button, (fire_center.0 + arc * a.cos(), fire_center.1 + arc * a.sin()), small));
         }
