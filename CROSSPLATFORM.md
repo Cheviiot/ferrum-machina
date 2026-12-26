@@ -92,19 +92,20 @@ cargo test  --profile fast --target-dir target/agent -- --test-threads=1
 
 Данные — лицензионная копия оригинальной Hard Truck Apocalypse из Steam (без ComRem).
 
-- `cargo test -- --test-threads=1`: **199 прошли, 230 пропущено** (пропущенные требуют снимок ComRem).
+- `cargo test -- --test-threads=1`: **201 прошёл, 230 пропущено** (пропущенные требуют снимок ComRem).
 - `cargo build --profile fast` — бинарник `ferrum-machina` собирается и запускается.
 - `r1m1 --info`, `--shot --cam …` (Vulkan, RADV), `--skip-intro --drive 4` (физика, Lua, квесты,
   HUD), главное меню (кириллица системными шрифтами), `--video intro_rus_field.wmv --drive 30`
   (ffmpeg-кадр 850×638), сохранение/загрузка — работают.
 - Блум загружен игровым шейдером: `блум: …/post_composite_ps20.asm` (собственный ps_1_1-ассемблер).
 - Шрифт: `Arial` → Liberation Sans, `Lucida Console` → моноширинный fallback; консоль рисуется.
-- **Android (сборка cdylib + APK):** `tools/android/build-lib.sh fast` с NDK r27c собирает `libferrum_machina.so`
-  (ELF 64-bit ARM aarch64, выравнивание страниц 16 КБ); `android/` — Gradle-проект NativeActivity, в CI собирается
-  debug APK. На устройстве/эмуляторе ещё не запускалось.
-- **CI (прогон 51928786608):** все четыре джобы прошли — `ubuntu-latest`, `macos-latest`, `windows-latest`
-  (сборка `fast` + 199 тестов) и `android arm64` (сборка cdylib). После добавления APK-шага и новых Android-модулей
-  джобы стали обязательными (`continue-on-error` убран), ожидается очередной прогон.
+- **Android (cdylib + APK):** `tools/android/build-lib.sh fast` с NDK r27c собирает `libferrum_machina.so`
+  (ELF 64-bit ARM aarch64, выравнивание страниц 16 КБ; страницы 16 КБ — Android 15+). В CI джоба `android arm64`
+  собирает **debug APK** (~45 МБ, артефакт `ferrum-machina-android-debug`). Локально Gradle не запускался (нет JDK/SDK);
+  на устройстве/эмуляторе APK ещё не проверялся.
+- **CI:** все четыре джобы зелёные на одном прогоне — `ubuntu-latest`, `macos-latest`, `windows-latest`
+  (сборка `fast` + **201 тест**) и `android arm64` (cdylib + Gradle `assembleDebug`, APK в артефакте);
+  `continue-on-error` снят, джобы обязательные.
 
 Ещё не проверено вживую: окно/ввод/захват мыши и звук на Linux (Wayland/X11), живые окна Windows/macOS,
 Android на устройстве/эмуляторе (запуск APK, касания, автосейв, буфер обмена).

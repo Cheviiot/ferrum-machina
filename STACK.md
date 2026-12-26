@@ -52,8 +52,10 @@ gradle -p android assembleDebug
 
 Скрипт `tools/android/build-lib.sh [fast|debug|release] [arm64-v8a|x86_64]` сам выставляет переменные NDK
 (`CC_*_linux_android`, `AR_*`, линкер) и `build.rs` добавляет `-Wl,-z,max-page-size=16384` (Android 15+, страницы 16 КБ).
-**Проверено:** сборка `libferrum_machina.so` (debug и fast, NDK r27c) проходит; .so на устройстве/эмуляторе ещё
-не запускалось; APK собирается в CI (`android arm64` → `gradle assembleDebug`, артефакт `ferrum-machina-android-debug`).
+**Проверено:** сборка `libferrum_machina.so` (debug и fast, NDK r27c) проходит; в CI (`android arm64`) собирается
+**debug APK** ~45 МБ и публикуется артефактом `ferrum-machina-android-debug` (скачать: вкладка Actions → запуск →
+Artifacts; `adb install -r app-debug.apk`). Локально Gradle/APK не собирались (на машине нет JDK/Android SDK);
+на устройстве/эмуляторе APK ещё не запускался.
 
 Структура APK (план, Gradle-проект в `android/`):
 
