@@ -8,8 +8,46 @@
 use crate::input::Impulses;
 use crate::ui::text;
 use crate::ui::{Rect, Sprite};
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::OnceLock;
+
+include!(concat!(env!("OUT_DIR"), "/touch_assets.rs"));
+
+/// Зарегистрированные спрайты из `assets/ui/touch/*.png` (имена без расширения). Пусто — рисуем
+/// процедурные кружки-заглушки.
+static ASSETS: OnceLock<HashSet<String>> = OnceLock::new();
+
+fn asset_texture(name: &str) -> Option<PathBuf> {
+    let loaded = ASSETS.get_or_init(|| {
+        let mut set = HashSet::new();
+        for &(name, bytes) in TOUCH_ASSETS {
+            match image::load_from_memory_with_format(bytes, image::ImageFormat::Png) {
+                Ok(image) => {
+                    let rgba = image.to_rgba8();
+                    let (w, h) = rgba.dimensions();
+                    let texture = crate::formats::dds::Texture::from_rgba(w, h, rgba.into_raw());
+                    let path = PathBuf::from(format!("mem:touch/{name}"));
+                    crate::render::ui::register_memory_texture(path, texture);
+                    set.insert(name.to_string());
+                }
+                Err(error) => eprintln!("touch: {name}.png: {error}"),
+            }
+        }
+        set
+    });
+    loaded.contains(name).then(|| PathBuf::from(format!("mem:touch/{name}")))
+}
+
+fn textured(sprites: &mut Vec<Sprite>, texture: PathBuf, center: (f32, f32), radius: f32, color: u32) {
+    sprites.push(Sprite {
+        texture: Some(texture),
+        rect: Rect::new(center.0 - radius, center.1 - radius, radius * 2.0, radius * 2.0),
+        uv: [0.0, 0.0, 1.0, 1.0],
+        color,
+        quad: None,
+    });
+}
 
 pub const DISC_TEXTURE: &str = "mem:touch/disc";
 pub const RING_TEXTURE: &str = "mem:touch/ring";
@@ -28,6 +66,19 @@ pub enum Button {
 
 impl Button {
     pub const ALL: [Button; 7] = [Button::Fire, Button::Horn, Button::Handbrake, Button::Camera, Button::Inventory, Button::Map, Button::Menu];
+
+    /// Имя спрайта в `assets/ui/touch/` (без расширения) и его активного варианта.
+    pub fn sprite(self) -> &'static str {
+        match self {
+            Button::Fire => "btn_fire",
+            Button::Horn => "btn_horn",
+            Button::Handbrake => "btn_handbrake",
+            Button::Camera => "btn_camera",
+            Button::Inventory => "btn_inventory",
+            Button::Map => "btn_map",
+            Button::Menu => "btn_menu",
+        }
+    }
 
     pub fn impulse(self) -> &'static str {
         match self {
@@ -289,21 +340,36 @@ impl Touch {
         let font = self.font(space).cloned();
         let font = font.as_ref();
 
-        // Стик: основание, кольцо и ручка в отклонённом положении.
+        // Стик: основание и ручка в отклонённом положении. Со спрайтами — PNG из assets/ui/touch,
+        // без них — процедурные круги.
         let (cx, cy) = layout.stick_center;
         let r = layout.stick_radius;
-        Self::circle(sprites, DISC_TEXTURE, (cx, cy), r * 1.25, 0x55202020);
-        Self::circle(sprites, RING_TEXTURE, (cx, cy), r * 1.25, 0x66FFFFFF);
         let knob = (cx + self.stick_vec.0 * r * 0.85, cy + self.stick_vec.1 * r * 0.85);
         let active = self.stick_id.is_some();
-        Self::circle(sprites, DISC_TEXTURE, knob, r * 0.55, if active { 0xE6FFFFFF } else { 0x99FFFFFF });
+        if let Some(base) = asset_texture("stick_base") {
+            textured(sprites, base, (cx, cy), r * 1.42, 0xFFFFFFFF);
+            let knob_tex = if active { asset_texture("stick_knob_active") } else { None }.or_else(|| asset_texture("stick_knob"));
+            if let Some(knob_tex) = knob_tex {
+                textured(sprites, knob_tex, knob, r * 0.62, 0xFFFFFFFF);
+            }
+        } else {
+            Self::circle(sprites, DISC_TEXTURE, (cx, cy), r * 1.25, 0x55202020);
+            Self::circle(sprites, RING_TEXTURE, (cx, cy), r * 1.25, 0x66FFFFFF);
+            Self::circle(sprites, DISC_TEXTURE, knob, r * 0.55, if active { 0xE6FFFFFF } else { 0x99FFFFFF });
+        }
 
         // Кнопки.
         for &(button, center, radius) in &layout.buttons {
             let pressed = self.buttons.iter().any(|&(_, b)| b == button);
-            Self::circle(sprites, DISC_TEXTURE, center, radius, if pressed { 0xCC4A90D9 } else { 0x99202020 });
-            Self::circle(sprites, RING_TEXTURE, center, radius, if pressed { 0xFFFFFFFF } else { 0x88FFFFFF });
-            Self::label(font, sprites, space, center, button.label(), if pressed { 0xFFFFFFFF } else { 0xE6FFFFFF });
+            let sprite = button.sprite();
+            let tex = if pressed { asset_texture(&format!("{sprite}_active")) } else { None }.or_else(|| asset_texture(sprite));
+            if let Some(tex) = tex {
+                textured(sprites, tex, center, radius * 1.12, 0xFFFFFFFF);
+            } else {
+                Self::circle(sprites, DISC_TEXTURE, center, radius, if pressed { 0xCC4A90D9 } else { 0x99202020 });
+                Self::circle(sprites, RING_TEXTURE, center, radius, if pressed { 0xFFFFFFFF } else { 0x88FFFFFF });
+                Self::label(font, sprites, space, center, button.label(), if pressed { 0xFFFFFFFF } else { 0xE6FFFFFF });
+            }
         }
     }
 }
