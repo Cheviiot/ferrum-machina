@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- exm-rust engine strings, English. To use: put next to exm-rust.exe as exm-rust_strings.xml. Edit value only, keep id. -->
+<!-- Ferrum Machina engine strings, English. To use: put next to ferrum-machina as ferrum-machina_strings.xml. Edit value only, keep id. -->
 <strings>
 	<string id="exm_sun" value="Sun" />
 	<string id="exm_sun.0" value="Off" />

@@ -280,155 +280,11 @@ fn bitmap_font_at(fonts: &[Font], name: &str, size: f32, k: f32) -> Option<Font>
 /// ячейки; оригинал не знает о масштабе Windows и видит 96 точек на дюйм), знаки — белым на чёрном
 /// в 24-битную картинку слева направо рядами. Покрытие из GDI сохраняется в альфе.
 /// Знаки — всё, что есть в кодировке 1251.
-#[cfg(windows)]
-fn ttf(face: &str, height: f32, style: u32) -> Option<Font> {
-    use windows_sys::Win32::Foundation::SIZE;
-    use windows_sys::Win32::Graphics::Gdi::*;
-    const OVERSAMPLE: i32 = 2;
-    // Прозрачный зазор отделяет знаки при линейной выборке с уменьшенных уровней атласа.
-    const GUTTER: i32 = 4;
-    // Растр — в точках экрана (`raster_scale`), метрики — обратно в единицы интерфейса.
-    let k = raster_scale();
-    let y = height * k;
-    let tex = if y <= 19.0 {
-        if y <= 13.0 {
-            (256, if y <= 8.0 { 128 } else { 256 })
-        } else {
-            (512, 256)
-        }
-    } else {
-        (512, 512)
-    };
-    let tex = (tex.0 * OVERSAMPLE, tex.1 * OVERSAMPLE);
-    let pixel = ((96.0 * y * 0.013_888_889f32).round_ties_even() as i32).max(1);
-    let name = std::ffi::CString::new(face).ok()?;
-    let mut chars: Vec<char> = (0x20u8..=0xFF).filter_map(|b| encoding_rs::WINDOWS_1251.decode_without_bom_handling(&[b]).0.chars().next()).collect();
-    chars.dedup();
-    let key = format!("mem:font/{face}_{style}_{height}_x{k}");
-    let mut font = Font { ttf: None, pages: Vec::new(), glyphs: HashMap::new(), texels: k, bitmap: None, derived: false };
-    unsafe {
-        let dc = CreateCompatibleDC(std::ptr::null_mut());
-        if dc.is_null() {
-            return None;
-        }
-        SetMapMode(dc, MM_TEXT);
-        let create_font = |px: i32, quality| {
-            CreateFontA(-px, 0, 0, 0, if style & 1 != 0 { 700 } else { 400 }, (style >> 1) & 1, 0, 0,
-                RUSSIAN_CHARSET as u32, 0, 0, quality, 2, name.as_ptr() as *const u8)
-        };
-        let metrics = create_font(pixel, DEFAULT_QUALITY as u32);
-        let raster = create_font(pixel * OVERSAMPLE, ANTIALIASED_QUALITY as u32);
-        if metrics.is_null() || raster.is_null() {
-            DeleteObject(metrics);
-            DeleteObject(raster);
-            DeleteDC(dc);
-            return None;
-        }
-        let old_font = SelectObject(dc, metrics);
-        SetTextColor(dc, 0xFF_FFFF);
-        SetBkColor(dc, 0);
-        let mut info: BITMAPINFO = std::mem::zeroed();
-        info.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
-        info.bmiHeader.biWidth = tex.0;
-        info.bmiHeader.biHeight = -tex.1;
-        info.bmiHeader.biPlanes = 1;
-        info.bmiHeader.biBitCount = 24;
-        let mut bits: *mut std::ffi::c_void = std::ptr::null_mut();
-        let mut page: HBITMAP = std::ptr::null_mut();
-        let (mut pen_x, mut pen_y, mut row_h) = (GUTTER, GUTTER, 0i32);
-        let old_bitmap = GetCurrentObject(dc, OBJ_BITMAP as u32);
-        let flush = |page: HBITMAP, bits: *mut std::ffi::c_void, font: &mut Font| {
-            if page.is_null() {
-                return;
-            }
-            GdiFlush();
-            let n = (tex.0 * tex.1) as usize;
-            let src = std::slice::from_raw_parts(bits as *const u8, n * 3);
-            let mut rgba = vec![255u8; n * 4];
-            for i in 0..n {
-                rgba[i * 4 + 3] = src[i * 3];
-            }
-            let path = PathBuf::from(format!("{key}_{:02}", font.pages.len()));
-            crate::render::ui::register_memory_texture(path.clone(), crate::formats::dds::Texture::from_rgba(tex.0 as u32, tex.1 as u32, rgba));
-            font.pages.push(path);
-            SelectObject(dc, old_bitmap);
-            DeleteObject(page);
-        };
-        let open = |page: &mut HBITMAP, bits: &mut *mut std::ffi::c_void| -> bool {
-            *page = CreateDIBSection(dc, &info, DIB_RGB_COLORS, bits, std::ptr::null_mut(), 0);
-            if page.is_null() {
-                return false;
-            }
-            SelectObject(dc, *page);
-            PatBlt(dc, 0, 0, tex.0, tex.1, BLACKNESS);
-            true
-        };
-        if !open(&mut page, &mut bits) {
-            SelectObject(dc, old_font);
-            DeleteObject(metrics);
-            DeleteObject(raster);
-            DeleteDC(dc);
-            return None;
-        }
-        for c in chars {
-            let mut wide = [0u16; 2];
-            let units = c.encode_utf16(&mut wide).len();
-            let measure = |handle| {
-                SelectObject(dc, handle);
-                let mut size: SIZE = std::mem::zeroed();
-                GetTextExtentPoint32W(dc, wide.as_ptr(), units as i32, &mut size);
-                let mut abc: ABC = std::mem::zeroed();
-                if GetCharABCWidthsW(dc, c as u32, c as u32, &mut abc) == 0 {
-                    abc = ABC { abcA: 0, abcB: size.cx as u32, abcC: 0 };
-                }
-                (size, abc)
-            };
-            let (size, abc) = measure(metrics);
-            let (raster_size, raster_abc) = measure(raster);
-            let body = abc.abcA + abc.abcB as i32;
-            let width = raster_abc.abcA + raster_abc.abcB as i32 + 2 * OVERSAMPLE;
-            let height = raster_size.cy + OVERSAMPLE;
-            if width <= 0 || height <= 0 || width + 2 * GUTTER > tex.0 || height + 2 * GUTTER > tex.1 {
-                continue;
-            }
-            if width + pen_x + GUTTER > tex.0 {
-                pen_y += row_h + GUTTER;
-                pen_x = GUTTER;
-                row_h = 0;
-            }
-            if pen_y + height + GUTTER > tex.1 {
-                flush(page, bits, &mut font);
-                if !open(&mut page, &mut bits) {
-                    break;
-                }
-                (pen_x, pen_y, row_h) = (GUTTER, GUTTER, 0);
-            }
-            row_h = row_h.max(height);
-            let xa = pen_x - raster_abc.abcA.min(0);
-            let clip = windows_sys::Win32::Foundation::RECT { left: pen_x, top: pen_y, right: pen_x + width, bottom: pen_y + height };
-            ExtTextOutW(dc, xa, pen_y, ETO_CLIPPED, &clip, wide.as_ptr(), units as u32, std::ptr::null());
-            let (iw, ih) = (1.0 / tex.0 as f32, 1.0 / tex.1 as f32);
-            let uv = [pen_x as f32 * iw, pen_y as f32 * ih, (pen_x + width) as f32 * iw, (pen_y + height) as f32 * ih];
-            let size = ((body + 2) as f32, (size.cy + 1) as f32);
-            font.glyphs.insert(c, Glyph { a: abc.abcA as f32 / k, b: body as f32 / k, c: abc.abcC as f32 / k, page: font.pages.len(), uv, size });
-            pen_x += width + GUTTER;
-        }
-        flush(page, bits, &mut font);
-        SelectObject(dc, old_font);
-        DeleteObject(metrics);
-        DeleteObject(raster);
-        DeleteDC(dc);
-    }
-    Some(font)
-}
+mod system_font;
 
-#[cfg(not(windows))]
-mod unix_font;
-
-/// Шрифт Windows на Linux/Unix: файл подбирает fontconfig, растеризует `ab_glyph` (`unix_font`).
-#[cfg(not(windows))]
+/// Системный шрифт (`Font::CreateFromTtf`): поиск файла (fontconfig/fontdb) и растеризация `ab_glyph`.
 fn ttf(face: &str, height: f32, style: u32) -> Option<Font> {
-    unix_font::ttf(face, height, style)
+    system_font::ttf(face, height, style)
 }
 
 /// Знаки строки, которые рисуются, с цветом каждого (разметка `GetTextExtent`/`DrawStringRelClip`).
@@ -691,10 +547,9 @@ mod tests {
         assert!((char_width(&again, 'A') - 16.0 / 12.0 * 8.0).abs() < 1e-3);
     }
 
-    /// Системный шрифт на Linux: файл находится через fontconfig, знаки растеризуются в страницу `mem:font/…`.
-    #[cfg(not(windows))]
+    /// Системный шрифт: файл находится через fontconfig/fontdb, знаки растеризуются в страницу `mem:font/…`.
     #[test]
-    fn unix_system_font_has_latin_and_cyrillic() {
+    fn system_font_has_latin_and_cyrillic() {
         let Some(font) = ttf("Arial", 12.0, 0) else {
             eprintln!("системные шрифты не найдены — проверка шрифта пропущена");
             return;

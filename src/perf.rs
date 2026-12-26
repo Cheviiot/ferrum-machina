@@ -102,7 +102,7 @@ pub fn file<T>(kind: Disk, path: &std::path::Path, f: impl FnOnce() -> T) -> T {
         // `EXM_DEBUG_DISK=2` — ещё и откуда (функции движка из стека).
         if std::env::var("EXM_DEBUG_DISK").is_ok_and(|v| v == "2") {
             let trace = std::backtrace::Backtrace::force_capture().to_string();
-            let own: Vec<&str> = trace.lines().map(str::trim).filter(|l| (l.contains("exm::") || l.contains("exm_rust::")) && !l.contains("::perf::")).take(6).collect();
+            let own: Vec<&str> = trace.lines().map(str::trim).filter(|l| (l.contains("ferrum_machina::") || l.contains("exm::") || l.contains("exm_rust::")) && !l.contains("::perf::")).take(6).collect();
             println!("    {}", own.join(" ← "));
         }
     }

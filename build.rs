@@ -13,20 +13,20 @@ fn main() {
         Ok("gnu") => format!("-Wl,--stack,{reserve}"),
         _ => return,
     };
-    println!("cargo:rustc-link-arg-bin=exm-rust={link_arg}");
+    println!("cargo:rustc-link-arg-bin=ferrum-machina={link_arg}");
     compile_icon();
 }
 
 fn compile_icon() {
-    const RESOURCE: &str = "exm-rust.rc";
+    const RESOURCE: &str = "ferrum-machina.rc";
     println!("cargo:rerun-if-changed={RESOURCE}");
-    println!("cargo:rerun-if-changed=exm-rust.ico");
+    println!("cargo:rerun-if-changed=ferrum-machina.ico");
 
     let target = env::var("TARGET").expect("Cargo должен передать TARGET");
     let out_dir = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo должен передать OUT_DIR"));
     let (mut compiler, resource);
     if target.ends_with("msvc") {
-        resource = out_dir.join("exm-rust.res");
+        resource = out_dir.join("ferrum-machina.res");
         compiler =
             find_msvc_tools::find(&target, "rc.exe").unwrap_or_else(|| Command::new("rc.exe"));
         compiler
@@ -35,7 +35,7 @@ fn compile_icon() {
             .arg(&resource)
             .arg(RESOURCE);
     } else {
-        resource = out_dir.join("exm-rust.o");
+        resource = out_dir.join("ferrum-machina.o");
         println!("cargo:rerun-if-env-changed=WINDRES");
         let default_windres = if env::var("HOST").as_deref() == Ok(&target) {
             "windres".to_owned()
@@ -52,5 +52,5 @@ fn compile_icon() {
         .status()
         .expect("Не удалось запустить компилятор ресурсов Windows");
     assert!(status.success(), "Не удалось собрать иконку EXE: {status}");
-    println!("cargo:rustc-link-arg-bin=exm-rust={}", resource.display());
+    println!("cargo:rustc-link-arg-bin=ferrum-machina={}", resource.display());
 }

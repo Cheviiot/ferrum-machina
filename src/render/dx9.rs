@@ -15,12 +15,17 @@ mod windows_dx9 {
     use std::os::windows::ffi::OsStrExt;
     use windows::core::HRESULT;
     use windows::Win32::Graphics::Direct3D::Fxc::{D3DCOMPILE_ENABLE_BACKWARDS_COMPATIBILITY, D3DCOMPILE_NO_PRESHADER, ID3DBlob};
-    use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryA};
 
-    fn compiler_proc(name: &CStr) -> windows_sys::Win32::Foundation::FARPROC {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn LoadLibraryA(name: *const u8) -> *mut c_void;
+        fn GetProcAddress(module: *mut c_void, name: *const u8) -> *const c_void;
+    }
+
+    fn compiler_proc(name: &CStr) -> Option<*const c_void> {
         static COMPILER: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
         let dll = *COMPILER.get_or_init(|| unsafe { LoadLibraryA(c"d3dcompiler_47.dll".as_ptr().cast()) as usize });
-        (dll != 0).then(|| unsafe { GetProcAddress(dll as _, name.as_ptr().cast()) }).flatten()
+        (dll != 0).then(|| unsafe { GetProcAddress(dll as *mut c_void, name.as_ptr().cast()) }).filter(|p| !p.is_null())
     }
 
     fn blob(blob: &ID3DBlob) -> &[u8] {

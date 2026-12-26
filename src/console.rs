@@ -560,60 +560,8 @@ fn print_fixed(font: &Font, x: f32, y: f32, chars: impl Iterator<Item = char>, c
     }
 }
 
-#[cfg(windows)]
-fn set_clipboard(s: &str) {
-    use windows_sys::Win32::System::DataExchange::*;
-    use windows_sys::Win32::System::Memory::*;
-    const CF_UNICODETEXT: u32 = 13;
-    let wide: Vec<u16> = s.encode_utf16().chain(std::iter::once(0)).collect();
-    unsafe {
-        if OpenClipboard(std::ptr::null_mut()) == 0 {
-            return;
-        }
-        EmptyClipboard();
-        let mem = GlobalAlloc(GMEM_MOVEABLE, wide.len() * 2);
-        if !mem.is_null() {
-            let p = GlobalLock(mem) as *mut u16;
-            if !p.is_null() {
-                std::ptr::copy_nonoverlapping(wide.as_ptr(), p, wide.len());
-                GlobalUnlock(mem);
-                SetClipboardData(CF_UNICODETEXT, mem);
-            }
-        }
-        CloseClipboard();
-    }
-}
-
-#[cfg(windows)]
-pub(crate) fn get_clipboard() -> Option<String> {
-    use windows_sys::Win32::System::DataExchange::*;
-    use windows_sys::Win32::System::Memory::*;
-    const CF_UNICODETEXT: u32 = 13;
-    unsafe {
-        if OpenClipboard(std::ptr::null_mut()) == 0 {
-            return None;
-        }
-        let h = GetClipboardData(CF_UNICODETEXT);
-        let mut out = None;
-        if !h.is_null() {
-            let p = GlobalLock(h) as *const u16;
-            if !p.is_null() {
-                let mut n = 0;
-                while *p.add(n) != 0 {
-                    n += 1;
-                }
-                out = Some(String::from_utf16_lossy(std::slice::from_raw_parts(p, n)));
-                GlobalUnlock(h);
-            }
-        }
-        CloseClipboard();
-        out
-    }
-}
-
-/// Буфер обмена на Linux/Unix: arboard (X11/XWayland). Объект один на процесс — соединение с X-сервером.
-#[cfg(not(windows))]
-mod unix_clipboard {
+/// Буфер обмена консоли: `arboard` на всех ОС (X11/XWayland, Win32, macOS). Объект один на процесс.
+mod clipboard {
     use std::sync::Mutex;
 
     static CLIPBOARD: Mutex<Option<arboard::Clipboard>> = Mutex::new(None);
@@ -623,21 +571,18 @@ mod unix_clipboard {
         if guard.is_none() {
             *guard = arboard::Clipboard::new().ok();
         }
-        let clipboard = guard.as_mut()?;
-        Some(f(clipboard))
+        Some(f(guard.as_mut()?))
     }
 }
 
-#[cfg(not(windows))]
 fn set_clipboard(s: &str) {
-    unix_clipboard::with(|c| {
+    clipboard::with(|c| {
         let _ = c.set_text(s.to_string());
     });
 }
 
-#[cfg(not(windows))]
 pub(crate) fn get_clipboard() -> Option<String> {
-    unix_clipboard::with(|c| c.get_text().ok()).flatten()
+    clipboard::with(|c| c.get_text().ok()).flatten()
 }
 
 #[cfg(test)]

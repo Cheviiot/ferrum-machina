@@ -1,8 +1,8 @@
 //! Строки движка, которых нет в данных игры: подписи своих опций, окно новой игры,
-//! консоль. Номер строки и русский текст — таблица [`STRINGS`]; рядом с exe (в корне игры) — `exm-rust_strings.xml`
+//! консоль. Номер строки и русский текст — таблица [`STRINGS`]; рядом с exe (в корне игры) — `ferrum-machina_strings.xml`
 //! (решение пользователя 03.11.2026, №132). Нет файла — [`init`] выгружает в него всю таблицу; есть — его тексты в
 //! приоритете, а строки, которых в нём нет (новые с обновлением движка), дописываются в конец по-русски. Английский
-//! файл — `lang/exm-rust_strings_en.xml`: прикладывается к релизу, игрок кладёт его вместо своего.
+//! файл — `lang/ferrum-machina_strings_en.xml`: прикладывается к релизу, игрок кладёт его вместо своего.
 //!
 //! Текст с подстановкой — `{имя}` в строке, подставляет [`trf`]. Строки данных игры (`data/if/strings`) здесь не
 //! дублируются: их переводит сама игра.
@@ -12,7 +12,9 @@ use std::path::Path;
 use std::sync::OnceLock;
 
 /// Имя файла строк в корне игры.
-pub const FILE: &str = "exm-rust_strings.xml";
+pub const FILE: &str = "ferrum-machina_strings.xml";
+/// Прежнее имя файла строк (совместимость с `exm-rust`).
+pub const LEGACY_FILE: &str = "exm-rust_strings.xml";
 
 /// Номер строки и текст по умолчанию (русский).
 pub const STRINGS: &[(&str, &str)] = &[
@@ -137,7 +139,11 @@ pub fn trf(id: &str, args: &[(&str, &dyn std::fmt::Display)]) -> String {
 /// только для чтения) — не помеха: строки берутся из таблицы.
 pub fn init(root: &Path) {
     let path = root.join(FILE);
-    let text = std::fs::read(&path).ok().map(|b| String::from_utf8_lossy(&b).into_owned());
+    // Совместимость с прежним именем файла строк (`exm-rust_strings.xml`): если нового ещё нет, читаем старое.
+    let text = std::fs::read(&path)
+        .or_else(|_| std::fs::read(root.join(LEGACY_FILE)))
+        .ok()
+        .map(|b| String::from_utf8_lossy(&b).into_owned());
     let found = text.as_deref().map(parse).unwrap_or_default();
     let missing: Vec<_> = STRINGS.iter().filter(|(k, _)| !found.contains_key(*k)).collect();
     if !missing.is_empty() {
@@ -155,7 +161,7 @@ pub fn init(root: &Path) {
 
 /// Файл строк целиком.
 pub fn document<'a>(list: impl Iterator<Item = &'a (&'a str, &'a str)>) -> String {
-    format!("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<!-- Строки движка exm-rust. Меняйте value; id не трогать. -->\n<strings>\n{}</strings>\n", entries(list))
+    format!("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<!-- Строки движка Ferrum Machina. Меняйте value; id не трогать. -->\n<strings>\n{}</strings>\n", entries(list))
 }
 
 fn entries<'a>(list: impl Iterator<Item = &'a (&'a str, &'a str)>) -> String {
@@ -207,8 +213,8 @@ mod tests {
     /// Английский файл релиза: те же номера и те же подстановки, что в таблице.
     #[test]
     fn english_file_matches_table() {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("lang/exm-rust_strings_en.xml");
-        let en = parse(&std::fs::read_to_string(&path).expect("lang/exm-rust_strings_en.xml"));
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("lang/ferrum-machina_strings_en.xml");
+        let en = parse(&std::fs::read_to_string(&path).expect("lang/ferrum-machina_strings_en.xml"));
         for (k, v) in STRINGS {
             let e = en.get(*k).unwrap_or_else(|| panic!("нет перевода {k}"));
             assert_eq!(holes(e), holes(v), "{k}");

@@ -1,0 +1,47 @@
+# Сборка и тесты Ferrum Machina на всех целевых ОС (Linux, macOS, Windows).
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build-test:
+    name: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    continue-on-error: ${{ matrix.experimental }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            experimental: false
+          - os: macos-latest
+            experimental: true
+          - os: windows-latest
+            experimental: true
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Зависимости Linux
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libx11-dev libxkbcommon-dev libwayland-dev \
+            libvulkan1 mesa-vulkan-drivers ffmpeg fontconfig fonts-liberation fonts-dejavu-core
+
+      - name: Зависимости macOS
+        if: runner.os == 'macOS'
+        run: brew install ffmpeg
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Сборка
+        run: cargo build --profile fast --target-dir target/agent
+
+      - name: Тесты
+        run: cargo test --profile fast --target-dir target/agent -- --test-threads=1

@@ -3368,17 +3368,10 @@ impl Script {
         let g = lua.globals();
         math_api::install(lua, &g)?;
         g.set("IMPULSES", lua.create_userdata(Handle::Global("IMPULSES".into()))?)?;
-        // `n_GetComputerName` (globalscriptfuncs.cpp): Win32 ANSI-имя, число аргументов не проверяется.
+        // `n_GetComputerName` (globalscriptfuncs.cpp): имя машины, число аргументов не проверяется.
+        // На Windows это `COMPUTERNAME`, на Unix — `HOSTNAME`.
         g.set("GetComputerName", lua.create_function(|lua, _: Variadic<Value>| {
-            #[cfg(windows)]
-            let name = {
-                let mut buffer = [0u8; 1024];
-                let mut size = buffer.len() as u32;
-                unsafe { windows_sys::Win32::System::WindowsProgramming::GetComputerNameA(buffer.as_mut_ptr(), &mut size); }
-                buffer[..buffer.iter().position(|&b| b == 0).unwrap_or(buffer.len())].to_vec()
-            };
-            #[cfg(not(windows))]
-            let name = std::env::var("HOSTNAME").unwrap_or_default().into_bytes();
+            let name = std::env::var("COMPUTERNAME").or_else(|_| std::env::var("HOSTNAME")).unwrap_or_default().into_bytes();
             lua.create_string(name)
         })?)?;
         // `math.random` / `math.randomseed` (`lmathlib.c` Lua 5.0) на общем `rand()` движка, как в оригинале: CRT один

@@ -1,0 +1,100 @@
+# Ferrum Machina — кроссплатформенный движок для Ex Machina / Hard Truck Apocalypse
+
+**Ferrum Machina** — собственный форк движка `exm-rust` (основа — `dev` 0.2.4.0), цель которого —
+один полноценный кроссплатформенный движок для **Linux, Windows и macOS**: без Windows-заглушек,
+ломающих функциональность, и без привязки к Windows API в общем коде.
+
+Разработка идёт в единственной ветке **`main`**. Ветки апстрима (`master`/`dev`/`agent/*`) в форке не
+ведутся; `upstream` остаётся только как источник синхронизации и референс.
+
+## Единые подсистемы (без разделения «Windows умеет — остальные нет»)
+
+- **Ролики WMV** (`src/video.rs`) — `ffmpeg` на всех ОС: кадры `rawvideo` RGBA, звук `f32le` 48 кГц
+  стерео. Media Foundation удалён. Нужен `ffmpeg` в `PATH` (или путь в `EXM_FFMPEG`); без него
+  ролики пропускаются с ошибкой в лог, остальное работает.
+- **Системные шрифты** (`src/ui/text/system_font.rs`) — `ab_glyph` на всех ОС. Файл шрифта:
+  `fc-match` (fontconfig, Linux) → `fontdb` (системные шрифты Linux/macOS/Windows) → запасной
+  обход каталогов шрифтов. Алиасы: Arial → Liberation Sans/Helvetica, Lucida Console → DejaVu
+  Sans Mono/Menlo, Impact, Comic Sans, Times New Roman и т. п. GDI-растеризация удалена.
+- **Буфер обмена консоли** (`src/console.rs`) — `arboard` на всех ОС; Win32 Clipboard API удалён.
+- **DX9-шейдеры** (`src/render/dx9.rs`) — MojoShader собирается на всех ОС; `.fx`:
+  - Windows — системный `d3dcompiler_47.dll` (запасной путь);
+  - Linux/Unix — `libvkd3d-shader` через `dlopen` (имя библиотеки или путь в `EXM_VKD3D_SHADER`);
+  - `.asm` (игровой `post_composite_ps20.asm`, `ps_1_1`) собирается собственным мини-ассемблером
+    на всех ОС; блум работает и на Linux. Для остальных `.asm` на Windows остаётся `D3DAssemble`.
+  - Материалы `.fx` (`render/game_material.rs`) и блум (`render/post/game_bloom.rs`) включены на
+    всех ОС.
+- **Пути данных** (`src/ci.rs`) — регистронезависимый поиск (как Windows) в `Game::resolve`,
+  `xml::load`, `dds::load`, `gam::Model::load`; пути с `\` и любым регистром из данных игры и модов
+  работают на Linux.
+- **Иконка окна** — из `ferrum-machina.ico` на всех ОС (на Windows также встроена в exe ресурсом).
+- **Имя машины** для Lua `GetComputerName` — `COMPUTERNAME` (Windows) / `HOSTNAME` (Unix), без
+  Win32 API.
+- **Зависимости**: `windows-sys` из общего списка убран; crate `windows` остаётся только под
+  `cfg(windows)` как необязательный запасной компилятор `.fx`.
+
+## Имя и совместимость
+
+- Движок: **Ferrum Machina**, исполняемый файл `ferrum-machina` (`Cargo.toml`), подпись версии —
+  `RELEASE` в `src/main.rs` (`Ferrum Machina v0.2.4.0`), заголовок окна `Ferrum Machina — <карта>`.
+- Строки движка: `ferrum-machina_strings.xml` в корне игры и `lang/ferrum-machina_strings_en.xml`;
+  старый `exm-rust_strings.xml` читается как запасной, если нового файла ещё нет.
+- Сохранения, профили, `data/config.cfg`, `data/exm_config.xml`, `exm_settings.xml` и логи остаются
+  совместимыми с существующими установками и модами (имена файлов не ломаем).
+- Данные игры (лицензионная копия) в репозиторий не входят.
+
+## Сборка
+
+Нужны Rust stable, C-компилятор, `pkg-config` (Linux) и:
+
+- **Linux**: `libasound2-dev` (Debian/Ubuntu) / `libalsa-devel` (ALT) / `alsa-lib-devel` (Fedora),
+  `libx11-dev`, `libxkbcommon-dev`, `libwayland-dev`, `libvulkan1` + `mesa-vulkan-drivers`,
+  `ffmpeg`, `fontconfig`, шрифты (`fonts-liberation`, `fonts-dejavu-core`). Для `.fx` модов —
+  `libvkd3d1` (vkd3d-shader) по желанию.
+- **macOS**: `brew install ffmpeg`; остальное — системные фреймворки (CoreAudio, Metal, AppKit).
+- **Windows**: Rust MSVC toolchain, `ffmpeg.exe` в `PATH` для роликов; `.fx` — системный
+  `d3dcompiler_47.dll`.
+
+```sh
+cargo build --profile fast --target-dir target/agent
+cargo test  --profile fast --target-dir target/agent -- --test-threads=1
+```
+
+Запуск:
+
+```sh
+./target/agent/fast/ferrum-machina --game "<папка игры с data>" r1m1 --skip-intro --shot кадр.png
+./target/agent/fast/ferrum-machina --game "<папка игры с data>"      # окно, главное меню
+```
+
+Тесты гонять в один поток (`--test-threads=1`): параллельный запуск на Linux падал SIGSEGV
+(одновременное создание GPU-устройств в тестах рендера).
+
+## Проверено на Linux (ALT 11.2, Rust 1.100, AMD Radeon 780M / RADV Vulkan)
+
+Данные — лицензионная копия оригинальной Hard Truck Apocalypse из Steam (без ComRem).
+
+- `cargo test -- --test-threads=1`: **199 прошли, 230 пропущено** (пропущенные требуют снимок ComRem).
+- `cargo build --profile fast` — бинарник `ferrum-machina` собирается и запускается.
+- `r1m1 --info`, `--shot --cam …` (Vulkan, RADV), `--skip-intro --drive 4` (физика, Lua, квесты,
+  HUD), главное меню (кириллица системными шрифтами), `--video intro_rus_field.wmv --drive 30`
+  (ffmpeg-кадр 850×638), сохранение/загрузка — работают.
+- Блум загружен игровым шейдером: `блум: …/post_composite_ps20.asm` (собственный ps_1_1-ассемблер).
+- Шрифт: `Arial` → Liberation Sans, `Lucida Console` → моноширинный fallback; консоль рисуется.
+
+Ещё не проверено вживую: окно/ввод/захват мыши (Wayland/X11), звук через устройство, macOS и
+Windows-сборки (CI настроен, но результаты должны появиться после пуша).
+
+## План дальнейшей доработки
+
+- [ ] Прогнать CI на GitHub Actions (Linux — обязательный, macOS/Windows — до зелёного).
+- [ ] Убрать `windows` crate из зависимостей: `.fx` на Windows через `libvkd3d-shader` (или
+      встроенный минимальный компилятор), FXC — только опцией.
+- [ ] Поддержка `.fx` в полном объёме: vkd3d-shader 1.11 не тянет `sampler_state` и
+      `uniform initializer` — нужна версия 2.x или вендоринг; тесты на реальных `.fx` модов.
+- [ ] Аудит оставшихся прямых `std::fs::read` в загрузчиках данных — провести через `ci::resolve`.
+- [ ] Живое окно и звук: Wayland, X11, Windows; проверить `Locked`-захват мыши на Wayland.
+- [ ] Проверка с Community Remaster и модами (SDP, Absque Nota, Booster Mod и др.).
+- [ ] Собственные имена для остальных файлов движка при необходимости (без потери совместимости
+      сейвов/профилей).
+- [ ] Кроссплатформенные релизные сборки (Linux tar.gz/AppImage, macOS bundle, Windows zip).

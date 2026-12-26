@@ -1,11 +1,15 @@
-//! exm — новый движок для ресурсов Ex Machina / Hard Truck Apocalypse.
+//! Ferrum Machina — кроссплатформенный движок для ресурсов Ex Machina / Hard Truck Apocalypse.
 //!
 //! Этап 1: просмотр карты. Грузит уровень из оригинальной папки `data` и показывает
 //! ландшафт, воду и расставленные модели со свободной камерой.
 
 /// Подпись в главном меню и консоли. Публичная альфа — 0.x.0.0, хотфиксы — 0.x.h.0,
 /// сборки dev увеличивают четвёртое число.
-pub const RELEASE: &str = "Ex Machina on Rust public alpha v 0.2.4.0";
+/// Имя движка (окно, консоль, меню).
+pub const NAME: &str = "Ferrum Machina";
+
+/// Подпись версии в главном меню, консоли и журналах.
+pub const RELEASE: &str = "Ferrum Machina v0.2.4.0";
 
 /// №266: mimalloc вместо системного распределителя — кадр делает тысячи мелких выделений (частицы, команды, строки).
 #[global_allocator]
@@ -127,7 +131,7 @@ use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{Window, WindowId};
 
 const USAGE: &str = "\
-exm [карта] [параметры]
+ferrum-machina [карта] [параметры]
 
   карта                 имя из data/maps; без неё — главное меню (карта mainmenu, новая игра — с r1m1)
   --game <путь>         папка игры (где лежит data); иначе ищется от текущей папки
@@ -336,8 +340,13 @@ fn quit_now(window: Option<&Window>) -> ! {
     let _ = std::io::stderr().flush();
     #[cfg(windows)]
     unsafe {
-        use windows_sys::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
-        TerminateProcess(GetCurrentProcess(), 0);
+        // GetCurrentProcess() — псевдодескриптор (-1); TerminateProcess не даёт драйверам и потокам звука
+        // задержать выход после закрытия окна.
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn TerminateProcess(process: *mut std::ffi::c_void, code: u32) -> i32;
+        }
+        TerminateProcess(-1isize as *mut std::ffi::c_void, 0);
     }
     std::process::exit(0)
 }
@@ -421,7 +430,7 @@ fn main() -> Result<()> {
     settings::migrate(&root);
     let game = Game::open(root)?;
     crash_log(&game.root);
-    // Строки движка: `exm-rust_strings.xml` в корне игры (нет — выгрузить, есть — брать его).
+    // Строки движка: `ferrum-machina_strings.xml` в корне игры (нет — выгрузить, есть — брать его).
     strings::init(&game.root);
     // Настройки игрока: сложность и прочее — сразу (`PP_DIFFICULTY_LEVEL` профиля).
     let settings = settings::Settings::load(&game);
@@ -462,10 +471,9 @@ fn main() -> Result<()> {
     Ok(())
 }
 
-/// Иконка окна из `exm-rust.ico` (на Windows её несёт ресурс exe).
-#[cfg(not(windows))]
+/// Иконка окна из `ferrum-machina.ico` (на Windows её также несёт ресурс exe).
 fn window_icon() -> Option<winit::window::Icon> {
-    let icon = image::load_from_memory_with_format(include_bytes!("../exm-rust.ico"), image::ImageFormat::Ico).ok()?.to_rgba8();
+    let icon = image::load_from_memory_with_format(include_bytes!("../ferrum-machina.ico"), image::ImageFormat::Ico).ok()?.to_rgba8();
     let (width, height) = icon.dimensions();
     winit::window::Icon::from_rgba(icon.into_raw(), width, height).ok()
 }
@@ -475,11 +483,15 @@ fn graphics_instance() -> wgpu::Instance {
     let mut desc = wgpu::InstanceDescriptor::default();
     #[cfg(windows)]
     {
-        use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleA, GetProcAddress};
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GetModuleHandleA(name: *const u8) -> *mut std::ffi::c_void;
+            fn GetProcAddress(module: *mut std::ffi::c_void, name: *const u8) -> *const std::ffi::c_void;
+        }
         // wine_get_version существует в ntdll Wine, но отсутствует в Windows.
         let wine = unsafe {
             let ntdll = GetModuleHandleA(b"ntdll.dll\0".as_ptr());
-            !ntdll.is_null() && GetProcAddress(ntdll, b"wine_get_version\0".as_ptr()).is_some()
+            !ntdll.is_null() && !GetProcAddress(ntdll, b"wine_get_version\0".as_ptr()).is_null()
         };
         if wine {
             desc.backends = wgpu::Backends::VULKAN;
@@ -1647,9 +1659,8 @@ impl App {
         // своём мониторе), а `--size` задаёт окно явно.
         let settings = self.settings.take().unwrap_or_else(|| settings::Settings::load(&self.game));
         let (width, height) = if self.args.size_set { self.args.size } else { (settings.width, settings.height) };
-        let attrs = Window::default_attributes().with_title(format!("exm — {}", self.level.name)).with_inner_size(winit::dpi::PhysicalSize::new(width, height));
-        // На Windows иконка встроена в exe (`exm-rust.rc`), на Linux/Unix её ставит окно из того же `exm-rust.ico`.
-        #[cfg(not(windows))]
+        let attrs = Window::default_attributes().with_title(format!("{NAME} — {}", self.level.name)).with_inner_size(winit::dpi::PhysicalSize::new(width, height));
+        // Иконка окна из `ferrum-machina.ico` на всех ОС (на Windows ещё и ресурс exe).
         let attrs = attrs.with_window_icon(window_icon());
         let window = Arc::new(event_loop.create_window(attrs)?);
         if settings.fullscreen && !self.args.size_set {
@@ -3062,7 +3073,7 @@ impl App {
                     let (frames, game, draw, _) = self.meter;
                     let n = frames.max(1) as f64;
                     let line = format!(
-                        "exm — {}: {:.0} к/с, кадр {:.1} мс (игра {:.1}, отрисовка {:.1} мс; худший {:.1} мс)",
+                        "{NAME} — {}: {:.0} к/с, кадр {:.1} мс (игра {:.1}, отрисовка {:.1} мс; худший {:.1} мс)",
                         self.level.name,
                         n / since,
                         since / n * 1000.0,
