@@ -65,8 +65,12 @@ Artifacts; `adb install -r app-debug.apk`). Локально Gradle/APK не с�
   `android:configChanges="orientation|keyboardHidden|screenSize"`, тема без ActionBar;
 - `minSdkVersion 26`, `targetSdkVersion 34+`; пакет, например `org.ferrummachina.game`;
 - данные игры в APK не входят: пользователь кладёт папку `data` (лицензионная копия) в
-  `Android/data/<pkg>/files/game/data` (или `files/game/data` внутри приложения) — движок найдёт её
-  сам через `android_game_dirs()`; в будущем — импорт zip через SAF.
+  **`Android/obb/org.ferrummachina.game/game/data`** (`adb push`/файловый менеджер) — движок найдёт её сам
+  (`obb_path()/game`). OBB доступен приложению только на чтение, поэтому при первом запуске `data`
+  автоматически переносится во внутренний `files/game` (туда движок пишет профили, сейвы, настройки);
+  прогресс — в logcat (`Ferrum Machina: перенос данных игры…`). Внутренний каталог также можно заполнить
+  через `run-as` (debug) — `tools`/`adb`; внешний `Android/data/<pkg>/files` приложению на Android 11+
+  может быть не виден. В будущем — импорт zip через SAF.
 
 Что уже сделано для Android в коде:
 

@@ -440,9 +440,43 @@ pub extern "C" fn android_main(app: winit::platform::android::activity::AndroidA
     android_logger::init_once(
         android_logger::Config::default().with_max_level(log::LevelFilter::Warn).with_tag("FerrumMachina"),
     );
+    let _ = ANDROID_APP.set(app.clone());
+    // Внутренний каталог приложения — единственное место, куда движок может писать (профили, сейвы,
+    // настройки). OBB и внешний app-specific каталог доступны только на чтение (или не видны приложению),
+    // поэтому при первом запуске данные игры из OBB/внешнего каталога переносятся во внутренний.
+    let internal = app.internal_data_path();
+    if let Some(internal) = &internal {
+        let target = internal.join("game");
+        if !target.join("data/maps").is_dir() {
+            let mut source = None;
+            for p in [app.obb_path(), app.external_data_path()].into_iter().flatten() {
+                for d in [p.join("game"), p.clone()] {
+                    if d.join("data/maps").is_dir() {
+                        source = Some(d);
+                        break;
+                    }
+                }
+                if source.is_some() {
+                    break;
+                }
+            }
+            if let Some(source) = source {
+                eprintln!("Ferrum Machina: перенос данных игры {} → {}", source.display(), target.display());
+                android_toast("Ferrum Machina: перенос данных игры во внутреннюю память…");
+                match copy_game_data(&source, &target) {
+                    Ok(n) => eprintln!("Ferrum Machina: перенесено файлов: {n}"),
+                    Err(e) => eprintln!("Ferrum Machina: ошибка переноса данных: {e}"),
+                }
+            }
+        }
+    }
     let mut dirs = Vec::new();
-    // Порядок: OBB (доступен для записи через USB/файловый менеджер, как expansion-файлы), внешний
-    // app-specific каталог (на части устройств виден не полностью), внутренний `files/` (всегда доступен).
+    // Порядок: внутренний `files/` (после переноса — записываемый), затем OBB (чтение),
+    // затем внешний app-specific каталог.
+    if let Some(p) = &internal {
+        dirs.push(p.join("game"));
+        dirs.push(p.clone());
+    }
     if let Some(p) = app.obb_path() {
         dirs.push(p.join("game"));
         dirs.push(p.clone());
@@ -451,17 +485,12 @@ pub extern "C" fn android_main(app: winit::platform::android::activity::AndroidA
         dirs.push(p.join("game"));
         dirs.push(p.clone());
     }
-    if let Some(p) = app.internal_data_path() {
-        dirs.push(p.join("game"));
-        dirs.push(p);
-    }
     for dir in &dirs {
         eprintln!("Ferrum Machina: каталог игры {} — data/maps {}", dir.display(), if dir.join("data/maps").is_dir() { "есть" } else { "нет" });
     }
     if let Ok(mut g) = ANDROID_GAME_DIRS.lock() {
         *g = dirs;
     }
-    let _ = ANDROID_APP.set(app);
     if let Err(error) = run() {
         let text = format!("Ferrum Machina: {error:#}");
         eprintln!("{text}");
@@ -494,6 +523,30 @@ pub(crate) fn android_toast(text: &str) {
             let _ = env.call_method(&toast, "show", "()V", &[]);
         }
     }));
+}
+
+/// Рекурсивно скопировать папку игры (без перезаписи уже перенесённых файлов: можно продолжить
+/// прерванный перенос). Возвращает число скопированных файлов.
+#[cfg(target_os = "android")]
+fn copy_game_data(source: &std::path::Path, target: &std::path::Path) -> std::io::Result<u64> {
+    fn copy_dir(src: &std::path::Path, dst: &std::path::Path, count: &mut u64) -> std::io::Result<()> {
+        std::fs::create_dir_all(dst)?;
+        for entry in std::fs::read_dir(src)? {
+            let entry = entry?;
+            let kind = entry.file_type()?;
+            let to = dst.join(entry.file_name());
+            if kind.is_dir() {
+                copy_dir(&entry.path(), &to, count)?;
+            } else if kind.is_file() && !to.exists() {
+                std::fs::copy(entry.path(), &to)?;
+                *count += 1;
+            }
+        }
+        Ok(())
+    }
+    let mut count = 0;
+    copy_dir(source, target, &mut count)?;
+    Ok(count)
 }
 
 /// Создать цикл событий: на десктопе — обычный, на Android — с переданным `AndroidApp`.

@@ -112,6 +112,9 @@ impl Game {
                 }
             }
         }
+        #[cfg(target_os = "android")]
+        bail!("не найдена папка игры: положите data в Android/obb/org.ferrummachina.game/game/data");
+        #[cfg(not(target_os = "android"))]
         bail!("не найдена папка игры (нужна data/maps); укажите её через --game <путь>")
     }
 
