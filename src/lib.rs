@@ -441,6 +441,12 @@ pub extern "C" fn android_main(app: winit::platform::android::activity::AndroidA
         android_logger::Config::default().with_max_level(log::LevelFilter::Warn).with_tag("FerrumMachina"),
     );
     let mut dirs = Vec::new();
+    // Порядок: OBB (доступен для записи через USB/файловый менеджер, как expansion-файлы), внешний
+    // app-specific каталог (на части устройств виден не полностью), внутренний `files/` (всегда доступен).
+    if let Some(p) = app.obb_path() {
+        dirs.push(p.join("game"));
+        dirs.push(p.clone());
+    }
     if let Some(p) = app.external_data_path() {
         dirs.push(p.join("game"));
         dirs.push(p.clone());
@@ -457,8 +463,37 @@ pub extern "C" fn android_main(app: winit::platform::android::activity::AndroidA
     }
     let _ = ANDROID_APP.set(app);
     if let Err(error) = run() {
-        eprintln!("Ferrum Machina: {error:#}");
+        let text = format!("Ferrum Machina: {error:#}");
+        eprintln!("{text}");
+        android_toast(&text);
     }
+}
+
+/// Короткое системное сообщение (Toast) на Android — например, если не найдена папка игры.
+#[cfg(target_os = "android")]
+pub(crate) fn android_toast(text: &str) {
+    use jni::objects::{JObject, JValue};
+    use jni::JavaVM;
+    let Some(app) = ANDROID_APP.get().cloned() else { return };
+    let inner = app.clone();
+    let text = text.to_string();
+    app.run_on_java_main_thread(Box::new(move || {
+        let app = inner;
+        let Ok(vm) = (unsafe { JavaVM::from_raw(app.vm_as_ptr().cast()) }) else { return };
+        let Ok(mut env) = vm.attach_current_thread() else { return };
+        let activity = unsafe { JObject::from_raw(app.activity_as_ptr().cast()) };
+        let Ok(message) = env.new_string(&text) else { return };
+        let message: JObject = message.into();
+        let Ok(toast) = env.call_static_method(
+            "android/widget/Toast",
+            "makeText",
+            "(Landroid/content/Context;Ljava/lang/CharSequence;I)Landroid/widget/Toast;",
+            &[JValue::Object(&activity), JValue::Object(&message), JValue::Int(1)],
+        ) else { return };
+        if let Ok(toast) = toast.l() {
+            let _ = env.call_method(&toast, "show", "()V", &[]);
+        }
+    }));
 }
 
 /// Создать цикл событий: на десктопе — обычный, на Android — с переданным `AndroidApp`.
