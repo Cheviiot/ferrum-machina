@@ -30,8 +30,9 @@ pub struct GrassKind {
 /// уходит в землю, другим висит — склоны r3m1 идут ступеньками. Здесь основание пучка сдвигом ложится на плоскость
 /// склона, стебли остаются отвесными. Кустики на полотне дорог (обрывы не в счёт) не ставятся.
 pub fn load(game: &Game, path: &Path, terrain: &Terrain, roads: &[RoadBatch]) -> Result<Vec<GrassKind>> {
+    let path = crate::ci::resolve(path);
     let on_road = RoadMask::new(roads);
-    let bytes = std::fs::read(path).with_context(|| format!("не открыть {}", path.display()))?;
+    let bytes = std::fs::read(&path).with_context(|| format!("не открыть {}", path.display()))?;
     let file = Tagged::parse(&bytes).with_context(|| format!("{}", path.display()))?;
     // В версии 1 (отладочные карты) у кустика нет размера.
     let has_size = file.version() >= 2;

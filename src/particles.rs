@@ -421,6 +421,7 @@ struct TextureAnimation {
 
 impl TextureAnimation {
     fn load(game: &Game, path: &Path) -> Option<Self> {
+        let path = &crate::ci::resolve(path);
         if !path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("shader")) {
             // `AnimatedTexture::IsDescriptor` смотрит на содержимое: в Booster Mod описания листьев имеют суффикс .dds.
             use std::io::Read;

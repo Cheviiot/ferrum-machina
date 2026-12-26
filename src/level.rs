@@ -223,7 +223,8 @@ pub const PASS_CELL: f32 = 16.0;
 /// `PlayerPassMap::LoadFromBinaryFile`: версия 1 — бит на блок 2×2 клетки, версия 2 — бит на клетку; бит клетки (x, z) —
 /// номер `z + x·сторона`, 1 — проезд, 0 — стена. Нет файла — стен нет.
 fn load_pass_walls(path: &std::path::Path) -> Vec<(u32, u32)> {
-    let Ok(data) = std::fs::read(path) else { return Vec::new() };
+    let path = crate::ci::resolve(path);
+    let Ok(data) = std::fs::read(&path) else { return Vec::new() };
     let Ok(file) = Tagged::parse(&data) else { return Vec::new() };
     let Some(chunk) = file.chunk(0x0BAD_F00D) else { return Vec::new() };
     let words: Vec<u32> = chunk.rest().chunks_exact(4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect();
@@ -881,7 +882,8 @@ impl Level {
 }
 
 fn load_terrain(path: &std::path::Path) -> Result<Terrain> {
-    let bytes = std::fs::read(path).with_context(|| format!("не открыть {}", path.display()))?;
+    let path = crate::ci::resolve(path);
+    let bytes = std::fs::read(&path).with_context(|| format!("не открыть {}", path.display()))?;
     let n = ((bytes.len() / 4) as f64).sqrt() as usize;
     ensure!(n >= 2 && n * n * 4 == bytes.len(), "{}: размер {} не квадрат float32", path.display(), bytes.len());
     let heights = bytes.chunks_exact(4).map(|b| f32::from_le_bytes(b.try_into().unwrap())).collect();
@@ -889,8 +891,9 @@ fn load_terrain(path: &std::path::Path) -> Result<Terrain> {
 }
 
 fn load_water(path: &std::path::Path, n: usize) -> Result<Water> {
+    let path = crate::ci::resolve(path);
     let side = n / 4;
-    let levels = match std::fs::read(path) {
+    let levels = match std::fs::read(&path) {
         Ok(bytes) if bytes.len() == side * side * 2 => {
             bytes.chunks_exact(2).map(|b| u16::from_le_bytes([b[0], b[1]])).collect()
         }
@@ -901,7 +904,8 @@ fn load_water(path: &std::path::Path, n: usize) -> Result<Water> {
 }
 
 fn load_tiles(path: &std::path::Path, n: usize) -> Result<TileMap> {
-    let bytes = std::fs::read(path).with_context(|| format!("не открыть {}", path.display()))?;
+    let path = crate::ci::resolve(path);
+    let bytes = std::fs::read(&path).with_context(|| format!("не открыть {}", path.display()))?;
     let file = Tagged::parse(&bytes).with_context(|| format!("{}", path.display()))?;
     let mut r = file.require(0x0bad_f00d)?;
     let side = r.u32()? as usize;

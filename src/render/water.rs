@@ -302,7 +302,7 @@ impl WaterPass {
                 });
             }
         }
-        let shoreline = level.dir.join(key("SHORELINE", "ShoreLine.bin"));
+        let shoreline = crate::ci::resolve(&level.dir.join(key("SHORELINE", "ShoreLine.bin")));
         let lines = std::fs::read(&shoreline)
             .map_err(anyhow::Error::from)
             .and_then(|b| read_shores(&b))

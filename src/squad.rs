@@ -31,7 +31,8 @@ impl PassMap {
 
     /// `passmap.raw` карты: сторона мира и размер ячейки (`PASSMAPCELLSIZE`, по умолчанию 16 м).
     pub fn load(file: &FsPath, world: f32, cell: f32) -> Option<Self> {
-        let bytes = std::fs::read(file).ok()?;
+        let file = crate::ci::resolve(file);
+        let bytes = std::fs::read(&file).ok()?;
         let side = (world / cell) as usize;
         let mut cells = vec![0; side * side];
         let n = cells.len().min(bytes.len());
