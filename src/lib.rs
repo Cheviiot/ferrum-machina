@@ -2719,8 +2719,10 @@ impl App {
         let Some((space, window)) = self.touch_space() else { return };
         let screen = (touch.location.x as f32, touch.location.y as f32);
         let ip = (screen.0 * space.0 / window.0, screen.1 * space.1 / window.1);
-        // Катсцена: короткое касание — следующая реплика, долгое (≥0,7 с) — пропуск всей катсцены.
-        let cinematic = self.state.as_ref().is_some_and(|s| s.drive.as_ref().is_some_and(|d| d.cinematic_mode()));
+        // Катсцена игры: короткое касание — следующая реплика, долгое (≥0,7 с) — пропуск всей катсцены.
+        // В главном меню (и поверх открытых меню/окон) касания всегда работают как мышь: там свои заставки.
+        let cinematic = !self.menu_open() && !self.modal_running()
+            && self.state.as_ref().is_some_and(|s| s.drive.as_ref().is_some_and(|d| d.cinematic_mode()));
         if cinematic {
             match touch.phase {
                 TouchPhase::Started if self.touch.ui_touch.is_none() => {
