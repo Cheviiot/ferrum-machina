@@ -97,8 +97,13 @@ impl Game {
         if let Some(p) = explicit {
             starts.push(p.to_path_buf());
         } else {
+            if let Some(p) = std::env::var_os("EXM_GAME") {
+                starts.push(PathBuf::from(p));
+            }
             starts.extend(std::env::current_dir().ok());
             starts.extend(std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf)));
+            #[cfg(target_os = "android")]
+            starts.extend(crate::android_game_dirs());
         }
         for start in &starts {
             for dir in start.ancestors() {

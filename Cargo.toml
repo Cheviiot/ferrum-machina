@@ -4,7 +4,13 @@ version = "0.2.4"
 edition = "2021"
 description = "Ferrum Machina — кроссплатформенный движок для ресурсов Ex Machina / Hard Truck Apocalypse"
 
-# Исполняемый файл — `ferrum-machina`; подпись версии — `RELEASE` в `src/main.rs`.
+# Ядро движка — библиотека (rlib для десктопа и cdylib для Android), тонкий бинарник — `ferrum-machina`.
+[lib]
+name = "ferrum_machina"
+path = "src/lib.rs"
+crate-type = ["cdylib", "rlib"]
+
+# Исполняемый файл — `ferrum-machina`; подпись версии — `RELEASE` в `src/lib.rs`.
 [[bin]]
 name = "ferrum-machina"
 path = "src/main.rs"
@@ -27,9 +33,7 @@ mimalloc = { version = "0.1", default-features = false }
 pollster = "0.4"
 rapier3d = "0.22"
 wgpu = "24"
-winit = "0.30"
-# Буфер обмена консоли на всех ОС (X11/XWayland, Win32, macOS).
-arboard = { version = "3", default-features = false }
+winit = { version = "0.30", features = ["android-native-activity"] }
 # Системные шрифты окон на всех ОС: поиск файла по семейству/начертанию и растеризация `ab_glyph`.
 ab_glyph = "0.2"
 fontdb = { version = "0.24", default-features = false, features = ["std", "fs"] }
@@ -39,6 +43,15 @@ naga = { version = "24", features = ["spv-in", "wgsl-out"] }
 spirv = "0.3"
 # libvkd3d-shader подключается во время работы (на всех ОС) для компиляции `.fx` в FX-байткод.
 libloading = "0.8"
+
+# Буфер обмена консоли на десктопных ОС (X11/XWayland, Win32, macOS); на Android — JNI-заглушка.
+[target.'cfg(not(target_os = "android"))'.dependencies]
+arboard = { version = "3", default-features = false }
+
+# Android: логи в logcat; окно/ввод/звук — через winit (android-activity) и cpal (oboe/AAudio).
+[target.'cfg(target_os = "android")'.dependencies]
+android_logger = "0.15"
+log = "0.4"
 
 [profile.dev]
 opt-level = 1

@@ -560,7 +560,8 @@ fn print_fixed(font: &Font, x: f32, y: f32, chars: impl Iterator<Item = char>, c
     }
 }
 
-/// Буфер обмена консоли: `arboard` на всех ОС (X11/XWayland, Win32, macOS). Объект один на процесс.
+/// Буфер обмена консоли на десктопных ОС: `arboard` (X11/XWayland, Win32, macOS). Объект один на процесс.
+#[cfg(not(target_os = "android"))]
 mod clipboard {
     use std::sync::Mutex;
 
@@ -575,14 +576,25 @@ mod clipboard {
     }
 }
 
+#[cfg(not(target_os = "android"))]
 fn set_clipboard(s: &str) {
     clipboard::with(|c| {
         let _ = c.set_text(s.to_string());
     });
 }
 
+#[cfg(not(target_os = "android"))]
 pub(crate) fn get_clipboard() -> Option<String> {
     clipboard::with(|c| c.get_text().ok()).flatten()
+}
+
+// На Android буфер обмена пока недоступен (arboard не поддерживает Android; нужен JNI ClipboardManager).
+#[cfg(target_os = "android")]
+fn set_clipboard(_s: &str) {}
+
+#[cfg(target_os = "android")]
+pub(crate) fn get_clipboard() -> Option<String> {
+    None
 }
 
 #[cfg(test)]

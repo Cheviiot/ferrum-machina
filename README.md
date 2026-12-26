@@ -1,7 +1,7 @@
 # Ferrum Machina
 
 **Ferrum Machina** — собственный кроссплатформенный форк движка Ex Machina on Rust (Linux, Windows, macOS).
-Разработка идёт в единственной ветке `main`; сборка, отличия от апстрима и план — в [CROSSPLATFORM.md](CROSSPLATFORM.md).
+Разработка идёт в единственной ветке `main`; сборка, отличия от апстрима и план — в [CROSSPLATFORM.md](CROSSPLATFORM.md), выбор библиотек и Android-стек — в [STACK.md](STACK.md).
 
 ---
 

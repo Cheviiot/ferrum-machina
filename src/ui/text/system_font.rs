@@ -58,13 +58,13 @@ fn alias_families(face: &str) -> Vec<String> {
     let aliases: &[&str] = if lower.contains("impact") {
         &["Impact", "Haettenschweiler", "Arial Black", "Liberation Sans Narrow", "DejaVu Sans Condensed", "sans-serif"]
     } else if lower.contains("mono") || lower.contains("console") || lower.contains("courier") || lower.contains("consolas") {
-        &["Lucida Console", "Consolas", "Courier New", "Liberation Mono", "DejaVu Sans Mono", "Noto Sans Mono", "Menlo", "Monaco", "monospace"]
+        &["Lucida Console", "Consolas", "Courier New", "Liberation Mono", "DejaVu Sans Mono", "Noto Sans Mono", "Roboto Mono", "Cutive Mono", "Droid Sans Mono", "Menlo", "Monaco", "monospace"]
     } else if lower.contains("times") || lower.contains("serif") || lower.contains("georgia") || lower.contains("cambria") {
         &["Times New Roman", "Liberation Serif", "DejaVu Serif", "Noto Serif", "Georgia", "serif"]
     } else if lower.contains("comic") || lower.contains("script") {
         &["Comic Sans MS", "Comic Neue", "DejaVu Sans", "Liberation Sans", "sans-serif"]
     } else {
-        &["Arial", "Liberation Sans", "Helvetica", "Helvetica Neue", "DejaVu Sans", "Noto Sans", "FreeSans", "sans-serif"]
+        &["Arial", "Liberation Sans", "Helvetica", "Helvetica Neue", "Roboto", "DejaVu Sans", "Noto Sans", "Droid Sans", "FreeSans", "sans-serif"]
     };
     for alias in aliases {
         if !names.iter().any(|n| n.eq_ignore_ascii_case(alias)) {
@@ -79,6 +79,13 @@ fn fontdb_candidates(face: &str, style: u32) -> Vec<Resolved> {
     let db = DB.get_or_init(|| {
         let mut db = fontdb::Database::new();
         db.load_system_fonts();
+        // Android: системные шрифты лежат в /system/fonts (Roboto/Noto); fontdb сам этот каталог не знает.
+        #[cfg(target_os = "android")]
+        for dir in ["/system/fonts", "/product/fonts", "/system/product/fonts"] {
+            if std::path::Path::new(dir).is_dir() {
+                db.load_fonts_dir(dir);
+            }
+        }
         Mutex::new(db)
     });
     let Ok(db) = db.lock() else { return Vec::new() };
