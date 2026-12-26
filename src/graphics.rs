@@ -256,7 +256,7 @@ pub struct Choice {
     /// Ключ в `data/exm_config.xml`; он же — номер подписи в строках движка (`strings.rs`), а `ключ.номер` — значения.
     pub key: &'static str,
     /// Номер подписи в строках движка (`strings.rs`), `текст.номер` — значения. Обычно совпадает с ключом; свой — когда
-    /// подпись сменилась (№211): выгруженный `exm-rust_strings.xml` держит прежний текст под прежним номером.
+    /// подпись сменилась (№211): выгруженный `ferrum-machina_strings.xml` (или старый `exm-rust_strings.xml`) держит прежний текст под прежним номером.
     pub text: &'static str,
     /// Значения по-русски (как в `strings::STRINGS`); окно показывает [`value_name`].
     pub values: &'static [&'static str],

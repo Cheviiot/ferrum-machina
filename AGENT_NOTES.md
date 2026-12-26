@@ -1,6 +1,11 @@
-# exm — записки для агентов (бывший README)
+# Ferrum Machina — записки для агентов (технические знания)
 
-Устройство, что сделано и чего нет, команды проверок. `README.md` — для людей, его пишет пользователь.
+> **Форк Ferrum Machina.** Единая ветка `main`, бинарник `ferrum-machina`, библиотека `ferrum_machina`
+> (`src/lib.rs`; Android — `android_main` там же). Сборка, отличия и статус — `CROSSPLATFORM.md`; стек и Android —
+> `STACK.md`; правила работы — `CLAUDE.md`. Заметки ниже унаследованы от апстрима `exm-rust` и остаются техническим
+> справочником; старые имена (`ferrum-machina`, `ferrum-machina_strings.xml`, `engine/…`, ветки `dev`/`master`) читать как
+> исторические: в форке это `ferrum-machina`, `ferrum-machina_strings.xml` (старое имя читается запасным путём),
+> корень репозитория и ветка `main`.
 
 ## Масштаб частиц (#191, №514)
 
@@ -31,9 +36,9 @@ Ex Machina, в т.ч. Community Remaster) без изменений в ней. �
 форматы сняты с данных (vibemapper `FORMAT.md`, emagent) и сверены с восстановленными
 исходниками retruxx как со справочником.
 
-С 07.12.2026 подпись движка в меню и консоли — Ex Machina on Rust public alpha. Первый выпуск —
-[`v0.1.0.0`](https://github.com/Gnome627/exm-rust/releases/tag/v0.1.0.0). Порядок нумерации и выпуска описан в
-`CLAUDE.md`, раздел «Принятые решения», пункт «Имя и версия».
+Подпись движка в меню, консоли и журналах форка — `Ferrum Machina v0.2.4.0` (`RELEASE` в `src/lib.rs`; отсчёт от
+апстрима 0.2.4.0). Правила версии/выпуска — в `CLAUDE.md`, блок форка и раздел «Принятые решения»; текущие статусы —
+`CROSSPLATFORM.md`.
 
 ## Качество травы (№493, #180)
 
@@ -150,23 +155,25 @@ ISL и Rustic с Cubemap, SSR и динамическими отражениям
 ## Сборка и запуск
 
 ```bash
-cargo build --release
+cargo build --profile fast --target-dir target/agent   # проверки/разработка → target/agent/fast/ferrum-machina
+cargo build --release                                  # релиз
 ```
 
-`target/release/exm-rust.exe` ищет папку игры (ту, где лежит `data/maps`) от текущей папки и от
-своей вверх по дереву; иначе — `--game <путь>`.
+В форке бинарник — `ferrum-machina` (`ferrum-machina.exe` на Windows), ядро — `ferrum_machina` (`src/lib.rs`,
+`cdylib` для Android). Он ищет папку игры (ту, где лежит `data/maps`) от `EXM_GAME`, текущей папки и от
+своего пути вверх по дереву; иначе — `--game <путь>`. Каталоги Android и зависимости ОС — в `STACK.md`.
 
-Иконка Windows встроена в EXE из `exm-rust.ico` через `exm-rust.rc` (№487).
+Иконка Windows встроена в EXE из `ferrum-machina.ico` через `ferrum-machina.rc` (№487); на остальных ОС окно берёт её же.
 Для MSVC используется `rc.exe` из Windows SDK, для GNU — `windres` (путь можно задать через `WINDRES`).
 
 ```bash
-exm                                        # главное меню на карте mainmenu: новая игра, настройки, выход
-exm r1m1                                   # окно сразу на карте: машина игрока, C — камеры по кругу
-exm r1m1 --shot кадр.png --cam 3355 400 3250 0 -15   # один кадр в файл, без окна
-exm r1m1 --skip-intro --shot кадр.png --drive 8         # проехать 8 секунд на полном газу и снять
-exm r1m1 --skip-intro --car 1152 1445 10.5 --shot к.png --drive 9   # поставить машину в точку (x z рыск) и проехать
-exm r1m1 --info                            # сводка по карте
-exm r1m1 --fog 900 3500                    # туман дальше, чем в игре (обзор сверху)
+ferrum-machina                                        # главное меню на карте mainmenu: новая игра, настройки, выход
+ferrum-machina r1m1                                   # окно сразу на карте: машина игрока, C — камеры по кругу
+ferrum-machina r1m1 --shot кадр.png --cam 3355 400 3250 0 -15   # один кадр в файл, без окна
+ferrum-machina r1m1 --skip-intro --shot кадр.png --drive 8         # проехать 8 секунд на полном газу и снять
+ferrum-machina r1m1 --skip-intro --car 1152 1445 10.5 --shot к.png --drive 9   # поставить машину в точку (x z рыск) и проехать
+ferrum-machina r1m1 --info                            # сводка по карте
+ferrum-machina r1m1 --fog 900 3500                    # туман дальше, чем в игре (обзор сверху)
 ```
 
 Машина — по раскладке профиля игрока (`keybindings.lua`): у «Игрока» W/S — газ и тормоз/задний ход,
@@ -287,7 +294,7 @@ $env:EXM_BENCH_HZ = '240'
 $env:EXM_BENCH_WARMUP = '2'
 $env:EXM_FRAME_TRACE = "$PWD/target/forest.csv"
 $gfx = 'antialiasing=2,filtering=5,cloud_shadows=2,cloud_placement=0,lights=2,materials=1,reflections=3,ray_tracing=1,water=2,fog=2,sun=1,bloom=2,halo=1,chromatic_aberration=1,vol_clouds=1,ao=1,ao_power=200,god_rays=1,god_rays_power=100,lighting=1,lighting_power=200,shadow_distance=100,vsync=0,fps_on=0,bg_on=0'
-& .\target\release\exm-rust.exe r1m3 --game 'E:/Ex Machina Rustic' --skip-intro --drive 2 --throttle 0.6 --size 2560x1440 --shot target/forest.png --gfx $gfx
+& .\target\agent\fast\ferrum-machina r1m3 --game 'E:/Ex Machina Rustic' --skip-intro --drive 2 --throttle 0.6 --size 2560x1440 --shot target/forest.png --gfx $gfx
 ```
 
 - `EXM_BENCH_HZ` задаёт фиксированный шаг между кадрами симуляции. Число кадров — длительность в симулированных
@@ -710,7 +717,7 @@ CSV, логи, частоты и PNG — `target/408-static` рабочей ко
   Проверено: 311 тестов (вне песочницы из-за STATUS_INVALID_HANDLE звукового устройства), release,
   шесть карт без окна. На моде `E:\Жёсткий Апокалипсис Грузовик` старый exe оставлял у
   `staticAutoGun0444` 1013, новый даёт 1008 и после шага боя; сохранение и загрузка пройдены.
-  Сборка установлена туда по просьбе пользователя, прежняя — `exm-rust.prev.exe`, PDB рядом.
+  Сборка установлена туда по просьбе пользователя, прежняя — `ferrum-machina.prev`, PDB рядом.
   Материалы — `scratchpad/194-*`. Живое окно и звук не проверены.
 
 - 08.11.2026, №192: проворот барабана миномёта omega01 (`big_omega01_gun.gam`: `MOVE1` — 0°→120° за 660 мс,
@@ -874,7 +881,7 @@ CSV, логи, частоты и PNG — `target/408-static` рабочей ко
   (их нет). Цена опций: MSAA 4x ~2,5 мс, анизотропия 8x ~0,5. «История SSR» 0,55 — это разрыв прохода сцены (сведение
   MSAA 4x всего кадра и новая загрузка вложений), а не её шейдер.
   Стенд (из корня игры; сейв пользователя r1m1 — `engine/scratchpad/197-s3`, вне git; пропал — любой сейв r1m1 у
-  дороги): `EXM_BENCH=4 EXM_GPU_TIMES=1 engine/target/release/exm-rust.exe --load engine/scratchpad/197-s3 --shot g.png
+  дороги): `EXM_BENCH=4 EXM_GPU_TIMES=1 target/agent/fast/ferrum-machina --load engine/scratchpad/197-s3 --shot g.png
   --size 2560x1440 --drive 2 --gfx 'fov=90,deform=1,sun=1,reflections=2,lights=1,antialiasing=2,bloom=1,filtering=4,
   water=1,fog=1,cloud_shadows=1,vsync=1,fps_on=0,lighting=1,lighting_power=125,god_rays=1,god_rays_power=50,
   shadow_distance=80'` (строку `--gfx` склеить без переносов). Видеокарта шумит ±1 мс и сбрасывает частоту — только
@@ -2838,12 +2845,12 @@ KEY_ESCAPE --mouse 2.2 960 388 down --mouse 2.25 960 388 up` — окно сох
 
 ```bash
 # фары: ET_PS_HLIGHT на кабине
-engine/target/release/exm-rust.exe r1m1 --skip-intro --car 3025 1425 55 --press 1.5 IM_CAR_LIGHTS --drive 3 --throttle 0 --look 235 -5 --shot к.png
+target/agent/fast/ferrum-machina r1m1 --skip-intro --car 3025 1425 55 --press 1.5 IM_CAR_LIGHTS --drive 3 --throttle 0 --look 235 -5 --shot к.png
 # справка езды (F1), пауза, спрятанный интерфейс, меню-книга
-engine/target/release/exm-rust.exe r1m1 --skip-intro --car 3025 1425 55 --press 2 IM_UI_HELP --drive 3 --throttle 0 --shot к.png
-engine/target/release/exm-rust.exe r1m1 --skip-intro --press 2.5 IM_UI_HELP --mouse 3.4 100 100 move --drive 4 --shot к.png  # курсор на радаре — справка «Радар»
-engine/target/release/exm-rust.exe r1m1 --skip-intro --car 3025 1425 55 --press 1.5 IM_PAUSE --press 3 IM_PAUSE --drive 4 --throttle 1 --shot к.png
-engine/target/release/exm-rust.exe r1m1 --skip-intro --car 3025 1425 55 --press 2 IM_UI_TOGGLE_INTERFACE --drive 3.5 --throttle 0 --shot к.png
+target/agent/fast/ferrum-machina r1m1 --skip-intro --car 3025 1425 55 --press 2 IM_UI_HELP --drive 3 --throttle 0 --shot к.png
+target/agent/fast/ferrum-machina r1m1 --skip-intro --press 2.5 IM_UI_HELP --mouse 3.4 100 100 move --drive 4 --shot к.png  # курсор на радаре — справка «Радар»
+target/agent/fast/ferrum-machina r1m1 --skip-intro --car 3025 1425 55 --press 1.5 IM_PAUSE --press 3 IM_PAUSE --drive 4 --throttle 1 --shot к.png
+target/agent/fast/ferrum-machina r1m1 --skip-intro --car 3025 1425 55 --press 2 IM_UI_TOGGLE_INTERFACE --drive 3.5 --throttle 0 --shot к.png
 ```
 
 `--press` нажимает импульс как `RaiseOneTimeImpulse` (езда держит его до опроса, окна — до разбора) или клавишу `KEY_…`
@@ -3006,15 +3013,15 @@ engine/target/release/exm-rust.exe r1m1 --skip-intro --car 3025 1425 55 --press 
 
 ```bash
 # взрыв скрипта перед машиной: огненный шар через 0,15 с, дым через 0,5 с
-engine/target/release/exm-rust.exe r1m1 --skip-intro --car 3025 1425 55 --lua-at 1.5 'CreateEffectTTLed("ET_PS_VEH_EXP1_MED1", CVector(3045, 349, 1440), Quaternion(0,0,0,1), 5000)' --drive 1.65 --throttle 0 --look 40 -8 --shot к.png
+target/agent/fast/ferrum-machina r1m1 --skip-intro --car 3025 1425 55 --lua-at 1.5 'CreateEffectTTLed("ET_PS_VEH_EXP1_MED1", CVector(3045, 349, 1440), Quaternion(0,0,0,1), 5000)' --drive 1.65 --throttle 0 --look 40 -8 --shot к.png
 # кольцо гранаты на полотне дороги
-engine/target/release/exm-rust.exe r1m1 --skip-intro --car 3025 1425 55 --lua-at 1.5 'GetPlayerVehicle():SetPosition(CVector(3000, 320, 380)) CreateEffectTTLed("ET_PS_GRENADEROADEXPLOSION", CVector(3034, 317.5, 403), Quaternion(0,0,0,1), 5000)' --cam 3020 335 385 40 -45 --drive 2.3 --throttle 0 --shot к.png
+target/agent/fast/ferrum-machina r1m1 --skip-intro --car 3025 1425 55 --lua-at 1.5 'GetPlayerVehicle():SetPosition(CVector(3000, 320, 380)) CreateEffectTTLed("ET_PS_GRENADEROADEXPLOSION", CVector(3034, 317.5, 403), Quaternion(0,0,0,1), 5000)' --cam 3020 335 385 40 -45 --drive 2.3 --throttle 0 --shot к.png
 # свечение над землёй видно, под землёй (y 349 при рельефе 350,9) — нет
-engine/target/release/exm-rust.exe r1m1 --skip-intro --car 3025 1425 55 --lua-at 1.5 'CreateEffectTTLed("ET_PS_GLOW", CVector(3030, 353, 1445), Quaternion(0,0,0,1), 5000)' --cam 3030 360 1440 0 -55 --drive 2.6 --throttle 0 --shot к.png
+target/agent/fast/ferrum-machina r1m1 --skip-intro --car 3025 1425 55 --lua-at 1.5 'CreateEffectTTLed("ET_PS_GLOW", CVector(3030, 353, 1445), Quaternion(0,0,0,1), 5000)' --cam 3030 360 1440 0 -55 --drive 2.6 --throttle 0 --shot к.png
 # осколки кирпичной стены
-engine/target/release/exm-rust.exe r1m1 --skip-intro --car 3025 1425 55 --lua-at 1.5 'CreateEffectTTLed("ET_PS_CRASHBRICKWALL", CVector(3040, 349, 1437), Quaternion(0,0,0,1), 5000)' --cam 3034 353 1431 45 -25 --drive 1.8 --throttle 0 --shot к.png
+target/agent/fast/ferrum-machina r1m1 --skip-intro --car 3025 1425 55 --lua-at 1.5 'CreateEffectTTLed("ET_PS_CRASHBRICKWALL", CVector(3040, 349, 1437), Quaternion(0,0,0,1), 5000)' --cam 3034 353 1431 45 -25 --drive 1.8 --throttle 0 --shot к.png
 # бой: искры и дым разбитых групп кабины (EXM_DEBUG_BREAK=1 — какие группы разбиты)
-engine/target/release/exm-rust.exe r1m1 --skip-intro --car 3025 1425 55 --drive 8 --throttle 0 --fire --look 55.6 -9 --cam 3019 354 1424 80 -30 --shot к.png
+target/agent/fast/ferrum-machina r1m1 --skip-intro --car 3025 1425 55 --drive 8 --throttle 0 --fire --look 55.6 -9 --cam 3019 354 1424 80 -30 --shot к.png
 ```
 
 Обстановка `world.xml`: линзы фонарей в пещере `r2m1` — `--cam 4020 228 7000 40 -2 --drive 2`; на `r1m2` узлы
@@ -3401,7 +3408,7 @@ MolokovozTrailer --steer 1 --throttle 0.7 --drive 14`.
 - Сейв: `LoadId`, `AttackState`, `CurAttackAction`, `NumExplodedLoads`, `CurLoadExploded`, анимация узла
   (`AnimAction`, `CurAnimTime`); груз — объект реестра со своим местом, `CollisionMode` и `Health`. Груз в руке
   встаёт на руку, брошенный — свободным телом.
-- `--aim-at сек bigboss1` целит в груз у крана в руке. Бой целиком: `engine/target/release/exm-rust.exe r1m4 --shot k.png
+- `--aim-at сек bigboss1` целит в груз у крана в руке. Бой целиком: `target/agent/fast/ferrum-machina r1m4 --shot k.png
   --drive 110 --throttle 0 --lua-at 1 'GetPlayerVehicle():SetPosition(CVector(869, 271, 1257))' --fire --fire-from 2
   --aim-at 1 bigboss1`.
 
@@ -3455,10 +3462,10 @@ MolokovozTrailer --steer 1 --throttle 0.7 --drive 14`.
   видимый меш выше неё). Бой целиком (квест боя выдаётся по `r1m3_DestroyRadiationSource`):
 
 ```bash
-EXM_DEBUG_BOSS=1 EXM_DEBUG_BOSS_DAMAGE=3000 engine/target/release/exm-rust.exe r2m1 --shot u.png --drive 120 --throttle 0 --lua-at 0.5 'GetPlayerVehicle():setGodMode(1) TakeQuest("r1m3_DestroyRadiationSource") CompleteQuest("r1m3_DestroyRadiationSource") TakeQuest("r2m1_DestroyAlienShip")' --lua-at 1 'TActivate("RolikBegin_UFO")' --press 2 IM_CINEMATIC_SKIP --press 4 IM_CINEMATIC_SKIP --press 6 IM_CINEMATIC_SKIP --press 8 IM_CINEMATIC_SKIP --press 10 IM_CINEMATIC_SKIP --fire --fire-from 12 --aim-at 12 AliensShip
+EXM_DEBUG_BOSS=1 EXM_DEBUG_BOSS_DAMAGE=3000 target/agent/fast/ferrum-machina r2m1 --shot u.png --drive 120 --throttle 0 --lua-at 0.5 'GetPlayerVehicle():setGodMode(1) TakeQuest("r1m3_DestroyRadiationSource") CompleteQuest("r1m3_DestroyRadiationSource") TakeQuest("r2m1_DestroyAlienShip")' --lua-at 1 'TActivate("RolikBegin_UFO")' --press 2 IM_CINEMATIC_SKIP --press 4 IM_CINEMATIC_SKIP --press 6 IM_CINEMATIC_SKIP --press 8 IM_CINEMATIC_SKIP --press 10 IM_CINEMATIC_SKIP --fire --fire-from 12 --aim-at 12 AliensShip
 ```
 
-Платформа: `EXM_DEBUG_BOSS=1 EXM_DEBUG_BOSS_DAMAGE=150 engine/target/release/exm-rust.exe r2m1 --shot p.png --drive 120
+Платформа: `EXM_DEBUG_BOSS=1 EXM_DEBUG_BOSS_DAMAGE=150 target/agent/fast/ferrum-machina r2m1 --shot p.png --drive 120
 --throttle 0 --lua-at 0.5 'GetPlayerVehicle():setGodMode(1)' --lua-at 1 'TActivate("RolikBegin_OPARIS")' --press 3
 IM_CINEMATIC_SKIP --fire --fire-from 5 --aim-at 5 ParisBoss`.
 
@@ -3468,7 +3475,7 @@ IM_CINEMATIC_SKIP --fire --fire-from 5 --aim-at 5 ParisBoss`.
 прицел игрока ведёт объект сцены. Бой целиком:
 
 ```bash
-EXM_DEBUG_BOSS=1 EXM_DEBUG_BOSS_DAMAGE=500 engine/target/release/exm-rust.exe r1m3 --skip-intro --shot b.png --drive 75 --throttle 0 --car 2550 5800 0 --lua-at 1.5 'local b=GetEntityByName("OracleFlyBoss"); b:SetPosition(CVector(2540.916, 341.577, 5954.685)); b:NoticePlayer(); ShowBossIndicator(b:GetId()); TActivate("TRIGGER_ORACLEAGRESSORDIE")' --fire --fire-from 3 --aim-at 2 OracleFlyBoss
+EXM_DEBUG_BOSS=1 EXM_DEBUG_BOSS_DAMAGE=500 target/agent/fast/ferrum-machina r1m3 --skip-intro --shot b.png --drive 75 --throttle 0 --car 2550 5800 0 --lua-at 1.5 'local b=GetEntityByName("OracleFlyBoss"); b:SetPosition(CVector(2540.916, 341.577, 5954.685)); b:NoticePlayer(); ShowBossIndicator(b:GetId()); TActivate("TRIGGER_ORACLEAGRESSORDIE")' --fire --fire-from 3 --aim-at 2 OracleFlyBoss
 ```
 
 ## Проход по API скриптов (21.10.2026)
@@ -3648,7 +3655,7 @@ CompleteQuest("d_FindBenInSouth_Quest")' --lua-at 0.5 'CreateVehicleEx("Bug01", 
 
 ```bash
 # спутник в поле: союзная команда в 25 м, контроллер, игрок едет курсом 235
-exm r1m1 --skip-intro --car 3025 1425 235 --drive 40 --throttle 0.35 \
+ferrum-machina r1m1 --skip-intro --car 3025 1425 235 --drive 40 --throttle 0.35 \
   --lua-at 1.3 'SetTolerance(1100,1042,RS_ALLY) local p=GetPlayerVehicle():GetPosition() TeamCreate("Comp",1042,CVector(p.x+25,p.y,p.z),{"Sml301"},nil,1)' \
   --lua-at 1.5 'local c=GetEntityByID(CreateNewObject{prototypeName="someNPCMotionController",objName="CompCont"}) c:setVehicleUnderControl(GetEntityByName("Comp_vehicle_0"))' --shot к.png
 # переезд со спутником: команда у выезда ToR1M2 (530 296 262), дальше — команда переезда из «Переезд между картами»
@@ -4512,7 +4519,7 @@ IM_CAR_LIGHTS --look 90 4` ночью (ряд из 12 фонарей вдоль 
 Решение пользователя: опции «Оригинальный/Улучшенный» — «Качество …» со значениями «Низкое» (как у оригинала),
 «Высокое» (улучшенное), «Ультра» (пока только туман — сетка воздуха): «Качество источников света», «Качество воды»,
 «Качество тумана». Ключи в `config.xml` прежние (`exm_lights`, `exm_water`, `exm_fog` — номер значения), подписи —
-новые номера строк `gfx.quality.*` (`Choice::text`): выгруженный `exm-rust_strings.xml` держит прежние тексты под
+новые номера строк `gfx.quality.*` (`Choice::text`): выгруженный `ferrum-machina_strings.xml` держит прежние тексты под
 прежними номерами, поэтому смена подписи опции — новым `text`, а не правкой текста в `STRINGS`.
 
 Порядок строк — как принято в играх: экран (разрешение, полный экран, синхронизация, ограничители, яркость), затем
@@ -4858,10 +4865,10 @@ UpdateWeather()' --look 255 2` — солнце низко над западом
 номер и русский текст. Код берёт их `tr("номер")` или `trf("номер", &[("имя", &значение)])` (подстановки `{имя}`).
 Опции графики — номер `exm_…` (ключ опции) и `exm_….N` (значение, `graphics::value_name`).
 
-`strings::init` в `main` (после `Game::open`): нет `exm-rust_strings.xml` в корне игры — выгружает всю таблицу (UTF-8);
+`strings::init` в `main` (после `Game::open`): нет `ferrum-machina_strings.xml` в корне игры — выгружает всю таблицу (UTF-8);
 есть — его `value` в приоритете, недостающие номера дописываются в конец файла по-русски (правки игрока целы).
-Английский — `lang/exm-rust_strings_en.xml`, релиз прикладывает его отдельным файлом (`release.yml`): игрок кладёт рядом
-с exe под именем `exm-rust_strings.xml`. Тест `english_file_matches_table` требует в нём те же номера и те же
+Английский — `lang/ferrum-machina_strings_en.xml`, релиз прикладывает его отдельным файлом (`release.yml`): игрок кладёт рядом
+с exe под именем `ferrum-machina_strings.xml`. Тест `english_file_matches_table` требует в нём те же номера и те же
 подстановки, что в таблице. **Новая видимая строка движка** — номер в `STRINGS`, перевод в английский файл, в коде
 `tr`/`trf`; логи (`println!`, итоги прогонов) — по-русски без таблицы. Строки данных игры (`data/if/strings`) сюда не
 дублировать.
@@ -4879,7 +4886,7 @@ UpdateWeather()' --look 255 2` — солнце низко над западом
 Мод на чистый оригинал (`D:\SteamLibrary\steamapps\common\Ex Machina Revision`, интерфейс 4:3 оригинала): свой
 `server.lua` на 2700 строк (караваны с наёмниками, тайники, «маятник»), старт игрока в Глухом на `FodderForSale`,
 случайная витринная машина главного меню. Проверка — как у чистого оригинала (`cd` в папку мода, `--shot`), прогоны
-пишут в корень `exm-rust_strings.xml` — удалять.
+пишут в корень `ferrum-machina_strings.xml` — удалять.
 
 Что ломалось и как сделано:
 - **Машина на 10 км, шаг 30 мс** (r1m1 с первого шага): кузов `fodderCargo01` — модель `point` (`ammo\plasma01.gam`:
@@ -4911,15 +4918,15 @@ UpdateWeather()' --look 255 2` — солнце низко над западом
 методов, шаг ~1 мс; вступление r1m1 60 с; сейв и загрузка (заданная скриптом прочность кабины ИИ 555/777 сохраняется).
 Не проверено: живое окно, звук, долгая игра с караванами.
 
-**Тайники мода вешают игру** (№202, 09.11.2026, решение пользователя: как оригинал, движок не трогаем). `RevisionStashesCreate` (`server.lua` мода) крутит `while getObj("SecretPlace"..i)` и растит `i` только при отсутствии ящика `LootBox_i` — любой не забранный ящик тайника (у `someChest` нет `LifeTime`) даёт вечный цикл Lua в триггере `trRevisionStashes`. Его включает `trMapStart` с шансом 20% на каждом приезде после 5-го (`CaravansMapVisits` ≥ 5 не сбрасывается). У оригинала так же (`GE_GAME_START` при `SAVE_LEVEL`, `Trigger::Activate` снова ставит `GE_TIME_PERIOD`). Признак — прогон перестаёт шагать сразу после строки `триггер trRevisionStashes` (`EXM_DEBUG_TRIGGERS=1`). Стек зависшего процесса — `python tools/stacks.py <pid> [раз] <папка с exm_rust.pdb>` (dbghelp через ctypes, отладчика на машине нет).
+**Тайники мода вешают игру** (№202, 09.11.2026, решение пользователя: как оригинал, движок не трогаем). `RevisionStashesCreate` (`server.lua` мода) крутит `while getObj("SecretPlace"..i)` и растит `i` только при отсутствии ящика `LootBox_i` — любой не забранный ящик тайника (у `someChest` нет `LifeTime`) даёт вечный цикл Lua в триггере `trRevisionStashes`. Его включает `trMapStart` с шансом 20% на каждом приезде после 5-го (`CaravansMapVisits` ≥ 5 не сбрасывается). У оригинала так же (`GE_GAME_START` при `SAVE_LEVEL`, `Trigger::Activate` снова ставит `GE_TIME_PERIOD`). Признак — прогон перестаёт шагать сразу после строки `триггер trRevisionStashes` (`EXM_DEBUG_TRIGGERS=1`). Стек зависшего процесса — `python tools/stacks.py <pid> [раз] <папка с ferrum-machina.pdb>` (dbghelp через ctypes, отладчика на машине нет).
 
 ## Чистый оригинал (05.11.2026, №161, issue #96)
 
 Установка оригинала для проверок — `D:\SteamLibrary\steamapps\common\Hard Truck Apocalypse` (пользователь поставил туда
 чистую игру; прежняя Steam-копия с CR там больше не лежит). Корень игры движок ищет от текущей папки (`Game::locate`),
-поэтому exe не копируется: `cd` в папку оригинала и запуск `engine/target/release/exm-rust.exe … --shot`. Прогоны
+поэтому exe не копируется: `cd` в папку оригинала и запуск `target/agent/fast/ferrum-machina … --shot`. Прогоны
 пишут в корень оригинала `exm_profile/` (профиль создаётся щелчком «Создать» — у чистой установки профилей нет, окно
-«Новый профиль» открывается само, как у оригинала) и `exm-rust_strings.xml` — после проверок удалять.
+«Новый профиль» открывается само, как у оригинала) и `ferrum-machina_strings.xml` — после проверок удалять.
 
 Что отличается у оригинала и как движок это берёт:
 - **Интерфейс 4:3.** `config.cfg` оригинала: `pathToUiWindows=data\if\dialogs\UiWindows.xml`, `pathToUiIcons` —
@@ -5088,7 +5095,7 @@ v=t:GetVehicle(j) if v then v:SetHealth(0) end end end end`. До правки: 
   кадров дольше 8 мс 50–66 → 25–31.
 - **Сверка боя попиксельно невозможна**: прогон боя r1m1 одной сборкой дважды подряд расходится к 10-й секунде
   (обороты, итог убитых) — сравнивать картинку боя только глазами по вырезкам, а меры — несколькими прогонами A/B. И
-  проверять, что «старая» сборка — та: `target/old/exm-rust.exe` в корне папки — древняя 0.0.3.8, свежая —
+  проверять, что «старая» сборка — та: `target/old/ferrum-machina` в корне папки — древняя 0.0.3.8, свежая —
   `target/old/release/` (11.11 полдня сравнения ушло на неё).
 - **Осталось** (замер 11.11): SSR по машинам в режимах «SSR»/«Динамические» — ~2 мс видеокарты (подвижные 0,4 мс
   с Cubemap против 1,9–2,5 мс: 0,07 точки на точку экрана, но ~9 нс точка — до 128 шагов `ssr_trace`); сумеречные

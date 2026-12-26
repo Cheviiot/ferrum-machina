@@ -8,8 +8,9 @@
 - **Rust** (edition 2021, stable), единая ветка `main`.
 - Крейт разделён на **`lib` + тонкий `bin`**:
   - `ferrum_machina` (`src/lib.rs`, `crate-type = ["cdylib", "rlib"]`) — всё ядро и `pub fn run()`;
-  - `ferrum-machina` (`src/main.rs`) — десктопная точка входа;
+  - `ferrum-machina` (`src/main.rs`) — тонкая десктопная точка входа (`ferrum_machina::run()`);
   - `android_main` (в `src/lib.rs`, `cdylib`) — точка входа Android NativeActivity.
+- Версия/подпись — `RELEASE` в `src/lib.rs`; правила форка — `CLAUDE.md`, статусы — `CROSSPLATFORM.md`.
 - Профили: `fast` (без LTO, для проверок и CI), `release` (LTO, для релизов).
 - Штатная сборка: `cargo build --profile fast --target-dir target/agent`,
   тесты: `cargo test --profile fast --target-dir target/agent -- --test-threads=1`.
@@ -58,6 +59,7 @@ cargo ndk -t arm64-v8a -p 26 build --lib --profile fast
 Что уже сделано для Android в коде:
 
 - `src/lib.rs`: `android_main(app)`, `create_event_loop()` с `with_android_app`, `android_logger`;
+- `cargo check --lib --target aarch64-linux-android` с NDK r27c проходит (проверено на этой машине);
 - `Game::locate`: поиск игры в `external_data_path()/game`, `external_data_path()`,
   `internal_data_path()/game`, `internal_data_path()`, плюс `EXM_GAME` на всех ОС;
 - шрифты: `fontdb` сканирует `/system/fonts`, `/product/fonts`, алиасы Roboto/Noto/Droid;
@@ -80,11 +82,12 @@ cargo ndk -t arm64-v8a -p 26 build --lib --profile fast
 
 ## Десктопная упаковка (план)
 
-- **Windows**: `cargo build --release` → `ferrum-machina.exe` + `exm_rust.pdb` рядом; установщик
+- **Windows**: `cargo build --release` → `ferrum-machina.exe` + `ferrum-machina.pdb` рядом; установщик
   через `cargo-packager` (NSIS/MSI) или zip; `ffmpeg.exe` рядом или в `EXM_FFMPEG`.
 - **macOS**: `cargo build --release` → `.app`-бандл (`cargo-packager`/`cargo-bundle`), подпись и
   notarization; `ffmpeg` через Homebrew или в бандле.
 - **Linux**: бинарник + `.desktop` + иконка; пакеты `.deb`/`.rpm`/AppImage (`cargo-packager`);
   зависимости: Vulkan, ALSA, X11/Wayland, fontconfig, шрифты, `ffmpeg`, опционально `libvkd3d1`.
-- **CI** (`.github/workflows/ci.yml`): Ubuntu — обязательный; macOS, Windows и Android — сначала
-  experimental, затем обязательные после стабилизации.
+- **CI** (`.github/workflows/ci.yml`): Ubuntu — обязательный; macOS и Windows — пока experimental
+  (`continue-on-error`); Android-джоба (`cargo ndk … --lib`) добавляется после локальной проверки сборки `.so`.
+  Правила/статусы — `CLAUDE.md` и `CROSSPLATFORM.md`, задачи — `TASKS.md`.

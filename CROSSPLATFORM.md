@@ -1,7 +1,7 @@
 # Ferrum Machina — кроссплатформенный движок для Ex Machina / Hard Truck Apocalypse
 
 **Ferrum Machina** — собственный форк движка `exm-rust` (основа — `dev` 0.2.4.0), цель которого —
-один полноценный кроссплатформенный движок для **Linux, Windows и macOS**: без Windows-заглушек,
+один полноценный кроссплатформенный движок для **Linux, Windows, macOS и Android**: без Windows-заглушек,
 ломающих функциональность, и без привязки к Windows API в общем коде.
 
 Разработка идёт в единственной ветке **`main`**. Ветки апстрима (`master`/`dev`/`agent/*`) в форке не
@@ -16,10 +16,12 @@
   стерео. Media Foundation удалён. Нужен `ffmpeg` в `PATH` (или путь в `EXM_FFMPEG`); без него
   ролики пропускаются с ошибкой в лог, остальное работает.
 - **Системные шрифты** (`src/ui/text/system_font.rs`) — `ab_glyph` на всех ОС. Файл шрифта:
-  `fc-match` (fontconfig, Linux) → `fontdb` (системные шрифты Linux/macOS/Windows) → запасной
-  обход каталогов шрифтов. Алиасы: Arial → Liberation Sans/Helvetica, Lucida Console → DejaVu
-  Sans Mono/Menlo, Impact, Comic Sans, Times New Roman и т. п. GDI-растеризация удалена.
-- **Буфер обмена консоли** (`src/console.rs`) — `arboard` на всех ОС; Win32 Clipboard API удалён.
+  `fc-match` (fontconfig, Linux) → `fontdb` (системные шрифты Linux/macOS/Windows, на Android дополнительно
+  `/system/fonts`, `/product/fonts`) → запасной обход каталогов шрифтов. Алиасы: Arial → Liberation
+  Sans/Helvetica, Lucida Console → DejaVu Sans Mono/Menlo, Roboto/Noto/Droid Sans, Impact, Comic Sans,
+  Times New Roman и т. п. GDI-растеризация удалена.
+- **Буфер обмена консоли** (`src/console.rs`) — `arboard` на десктопных ОС (X11/XWayland, Win32, macOS);
+  Win32 Clipboard API удалён. На Android — временная заглушка (arboard не поддерживает Android; план — JNI).
 - **Шейдеры из данных игры (формат DX9)** (`src/render/dx9.rs`) — это формат шейдеров игры и модов
   (`.fx`, `.asm`), а не Windows API: DirectX нигде не вызывается. MojoShader (C) собирается на всех ОС
   и переводит DX9-байткод в SPIR-V, Naga — в WGSL; рендер идёт через Vulkan/Metal/wgpu.
@@ -31,8 +33,9 @@
   - Материалы `.fx` (`render/game_material.rs`) и блум (`render/post/game_bloom.rs`) включены на
     всех ОС. `d3dcompiler_47.dll` и crate `windows` удалены полностью.
 - **Пути данных** (`src/ci.rs`) — регистронезависимый поиск (как Windows) в `Game::resolve`,
-  `xml::load`, `dds::load`, `gam::Model::load`; пути с `\` и любым регистром из данных игры и модов
-  работают на Linux.
+  `xml::load`, `dds::load`, `gam::Model::load`, загрузчиках карт; пути с `\` и любым регистром из данных
+  игры и модов работают на Linux. `Game::locate` ищет игру в `EXM_GAME`, `--game`, текущей папке/предках
+  exe (десктоп) и в app-specific каталогах Android (`android_game_dirs`).
 - **Иконка окна** — из `ferrum-machina.ico` на всех ОС (на Windows также встроена в exe ресурсом).
 - **Имя машины** для Lua `GetComputerName` — `COMPUTERNAME` (Windows) / `HOSTNAME` (Unix), без
   Win32 API.
@@ -42,8 +45,9 @@
 
 ## Имя и совместимость
 
-- Движок: **Ferrum Machina**, исполняемый файл `ferrum-machina` (`Cargo.toml`), подпись версии —
-  `RELEASE` в `src/main.rs` (`Ferrum Machina v0.2.4.0`), заголовок окна `Ferrum Machina — <карта>`.
+- Движок: **Ferrum Machina**, исполняемый файл `ferrum-machina` (`Cargo.toml`, `src/main.rs` — тонкий
+  десктопный вход; ядро — библиотека `ferrum_machina` в `src/lib.rs`, для Android — `cdylib` с `android_main`),
+  подпись версии — `RELEASE` в `src/lib.rs` (`Ferrum Machina v0.2.4.0`), заголовок окна `Ferrum Machina — <карта>`.
 - Строки движка: `ferrum-machina_strings.xml` в корне игры и `lang/ferrum-machina_strings_en.xml`;
   старый `exm-rust_strings.xml` читается как запасной, если нового файла ещё нет.
 - Сохранения, профили, `data/config.cfg`, `data/exm_config.xml`, `exm_settings.xml` и логи остаются
@@ -59,8 +63,10 @@
   `ffmpeg`, `fontconfig`, шрифты (`fonts-liberation`, `fonts-dejavu-core`). Для `.fx` модов —
   `libvkd3d1` (vkd3d-shader) по желанию.
 - **macOS**: `brew install ffmpeg`; остальное — системные фреймворки (CoreAudio, Metal, AppKit).
-- **Windows**: Rust MSVC toolchain, `ffmpeg.exe` в `PATH` для роликов; `.fx` — системный
-  `d3dcompiler_47.dll`.
+- **Windows**: Rust MSVC toolchain, `ffmpeg.exe` в `PATH` для роликов; `.fx` — `libvkd3d-shader`
+  (`vkd3d-shader.dll`/`libvkd3d-shader.dll` или `EXM_VKD3D_SHADER`) по желанию, без неё — встроенный материал.
+- **Android**: Rust targets `aarch64-linux-android` (+ `x86_64-linux-android`), Android NDK r27+, `cargo-ndk`;
+  подробности и Gradle-план — в `STACK.md`.
 
 ```sh
 cargo build --profile fast --target-dir target/agent
@@ -88,13 +94,21 @@ cargo test  --profile fast --target-dir target/agent -- --test-threads=1
   (ffmpeg-кадр 850×638), сохранение/загрузка — работают.
 - Блум загружен игровым шейдером: `блум: …/post_composite_ps20.asm` (собственный ps_1_1-ассемблер).
 - Шрифт: `Arial` → Liberation Sans, `Lucida Console` → моноширинный fallback; консоль рисуется.
+- **Android (проверка типами):** `cargo check --lib --target aarch64-linux-android` с Android NDK r27c
+  (переменные `CC_aarch64_linux_android` и т. п.) проходит; `android_main`, поиск данных, шрифты и звук
+  (Oboe через `cpal`) компилируются. Сборка `.so`/APK и запуск на устройстве ещё впереди.
+- **CI:** первый прогон Ubuntu прошёл (сборка + 199 тестов); Windows упал на старом импорте FXC
+  (`ID3DBlob`), после чего FXC/crate `windows` удалены; macOS в очереди. Актуальный прогон — после пуша.
 
-Ещё не проверено вживую: окно/ввод/захват мыши (Wayland/X11), звук через устройство, macOS и
-Windows-сборки (CI настроен, но результаты должны появиться после пуша).
+Ещё не проверено вживую: окно/ввод/захват мыши на Linux (Wayland/X11), звук через устройство, живые
+Windows/macOS-сборки, Android на устройстве/эмуляторе.
 
 ## План дальнейшей доработки
 
-- [ ] Прогнать CI на GitHub Actions (Linux — обязательный, macOS/Windows — до зелёного).
+- [x] Ubuntu CI (сборка + 199 тестов) — зелёный; [ ] прогон macOS/Windows/Android до зелёного и добавление
+      Android-джобы в `.github/workflows/ci.yml`.
+- [x] Каркас Android: `lib`+`bin`, `android_main`, поиск данных, шрифты `/system/fonts`, проверка NDK;
+      [ ] touch-ввод и экранные органы управления, жизненный цикл, видео, буфер обмена JNI, Gradle/APK (`STACK.md`).
 - [x] Убрать `windows` crate и `d3dcompiler_47.dll`: `.fx` на всех ОС идёт через `libvkd3d-shader`.
 - [ ] Поддержка `.fx` в полном объёме: vkd3d-shader 1.11 не тянет `sampler_state` и
       `uniform initializer` — нужна версия 2.x или вендоринг; тесты на реальных `.fx` модов.

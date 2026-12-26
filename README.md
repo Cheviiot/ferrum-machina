@@ -1,6 +1,6 @@
 # Ferrum Machina
 
-**Ferrum Machina** — собственный кроссплатформенный форк движка Ex Machina on Rust (Linux, Windows, macOS).
+**Ferrum Machina** — собственный кроссплатформенный форк движка Ex Machina on Rust (Linux, Windows, macOS, Android).
 Разработка идёт в единственной ветке `main`; сборка, отличия от апстрима и план — в [CROSSPLATFORM.md](CROSSPLATFORM.md), выбор библиотек и Android-стек — в [STACK.md](STACK.md).
 
 ---
@@ -11,11 +11,11 @@
 
 ## Описание
 
-**Ex Machina on Rust** — полная замена оригинального exe на языке Rust, совместимая с оригинальной игрой, Community Remaster/Patch и модификациями.
+**Ferrum Machina** (форк Ex Machina on Rust) — полная замена оригинального exe на языке Rust, совместимая с оригинальной игрой, Community Remaster/Patch и модификациями.
 
 В данный момент реализована практически полная совместимость с ресурсами Ex Machina Community Remaster.
 
-Ознакомиться с последними версиями: [Releases](https://github.com/Gnome627/exm-rust/releases).
+История версий апстрима: [Releases exm-rust](https://github.com/Gnome627/exm-rust/releases); сборки форка — по мере готовности.
 
 ### Буду рад видеть Вашу обратную связь по багам и игровому опыту в Issues! В случае обнаружения несовместимости и багов в связке с оригинальной игрой, ComRem и любыми модификациями, пожалуйста, также пишите в ишью. ###
 
@@ -56,7 +56,7 @@
 <img width="2560" height="1440" alt="image" src="https://github.com/user-attachments/assets/a5270819-acf8-41f2-9ef6-b57e5d678203" />
 <img width="2560" height="1440" alt="image" src="https://github.com/user-attachments/assets/ae710394-b42c-44ce-8684-112a70e68f9c" />
 
-Так как модификация не предполагает изменения файлов игры, новые строковые значения вынесены отдельно и сохраняются в `exm-rust_strings.xml` при первом запуске.
+Так как модификация не предполагает изменения файлов игры, новые строковые значения вынесены отдельно и сохраняются в `ferrum-machina_strings.xml` при первом запуске (старое имя `exm-rust_strings.xml` читается запасным путём).
 English variant: `lang/ferrum-machina_strings_en.xml` — save it as `ferrum-machina_strings.xml` next to `ferrum-machina` in the game folder root (the legacy name `exm-rust_strings.xml` is still read if the new file is absent).
 
 ## Рекомендуемые системные требования
