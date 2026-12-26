@@ -68,4 +68,9 @@ if [ -f "$SYSROOT_LIB" ]; then
 else
     echo "Внимание: не найден $SYSROOT_LIB (libc++_shared.so)" >&2
 fi
+# Отладочные символы (профиль fast наследует debug=1 от release) раздувают .so до ~200 МБ — снимаем их,
+# как это делает Gradle для release; динамические символы остаются, .so ~26 МБ.
+if [ -x "$TOOL/llvm-strip" ]; then
+    "$TOOL/llvm-strip" --strip-unneeded "$ROOT/android/app/src/main/jniLibs/$ABI/libferrum_machina.so"
+fi
 echo "Готово: android/app/src/main/jniLibs/$ABI/libferrum_machina.so (+ libc++_shared.so)"

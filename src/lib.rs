@@ -447,6 +447,17 @@ pub extern "C" fn android_main(app: winit::platform::android::activity::AndroidA
     let internal = app.internal_data_path();
     if let Some(internal) = &internal {
         let target = internal.join("game");
+        // 1. Единый APK: данные игры и Community Remaster вшиты в `assets/game/data` + список `assets/game_files.txt`.
+        //    Распаковываем во внутренний каталог (туда же движок пишет профили, сейвы, настройки).
+        if !target.join("data/maps").is_dir() {
+            if let Some(result) = copy_bundled_game(&app, &target) {
+                match result {
+                    Ok((n, skipped)) => eprintln!("Ferrum Machina: встроенные данные игры распакованы, файлов: {n}, пропущено: {skipped}"),
+                    Err(e) => eprintln!("Ferrum Machina: ошибка распаковки встроенных данных игры: {e}"),
+                }
+            }
+        }
+        // 2. APK без данных (малый, из CI): данные из OBB или внешнего app-specific каталога.
         if !target.join("data/maps").is_dir() {
             let mut source = None;
             for p in [app.obb_path(), app.external_data_path()].into_iter().flatten() {
@@ -523,6 +534,59 @@ pub(crate) fn android_toast(text: &str) {
             let _ = env.call_method(&toast, "show", "()V", &[]);
         }
     }));
+}
+
+/// Скопировать данные игры, вшитые в APK (`assets/game/data/...`), по списку `assets/game_files.txt`
+/// (AAssetDir не перечисляет подпапки, поэтому список файлов делает `tools/android/make-bundle-assets.py`).
+/// `None` — в APK нет встроенных данных (обычная малая сборка). Уже распакованные файлы не трогаем:
+/// можно продолжить прерванную распаковку.
+#[cfg(target_os = "android")]
+fn copy_bundled_game(
+    app: &winit::platform::android::activity::AndroidApp,
+    target: &std::path::Path,
+) -> Option<std::io::Result<(u64, u64)>> {
+    use std::ffi::CString;
+    use std::io::Read;
+    let assets = app.asset_manager();
+    let manifest_name = CString::new("game_files.txt").ok()?;
+    let manifest = assets.open(&manifest_name)?;
+    let run = || -> std::io::Result<(u64, u64)> {
+        let mut list = String::new();
+        manifest.take(16 * 1024 * 1024).read_to_string(&mut list)?;
+        eprintln!("Ferrum Machina: распаковка встроенных данных игры (assets/game) → {}", target.display());
+        android_toast("Ferrum Machina: первый запуск — распаковка данных игры…");
+        let (mut count, mut skipped) = (0u64, 0u64);
+        for line in list.lines() {
+            let rel = line.trim().trim_start_matches('/');
+            if rel.is_empty() || rel.contains("..") {
+                continue;
+            }
+            let to = target.join(rel);
+            if to.exists() {
+                continue;
+            }
+            let Ok(asset_name) = CString::new(format!("game/{rel}")) else { skipped += 1; continue };
+            let Some(mut asset) = assets.open(&asset_name) else {
+                // Например, папки с именем на `_` aapt2 в APK не кладёт — список собирает make-bundle-assets.py без них.
+                eprintln!("Ferrum Machina: нет в APK assets/game/{rel} — пропуск");
+                skipped += 1;
+                continue;
+            };
+            if let Some(parent) = to.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            let mut out = std::io::BufWriter::new(std::fs::File::create(&to)?);
+            std::io::copy(&mut asset, &mut out)?;
+            use std::io::Write;
+            out.flush()?;
+            count += 1;
+            if count % 1000 == 0 {
+                eprintln!("Ferrum Machina: распаковано файлов: {count}");
+            }
+        }
+        Ok((count, skipped))
+    };
+    Some(run())
 }
 
 /// Рекурсивно скопировать папку игры (без перезаписи уже перенесённых файлов: можно продолжить

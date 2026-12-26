@@ -21,6 +21,13 @@ android {
         main {
             manifest.srcFile 'src/main/AndroidManifest.xml'
             jniLibs.srcDirs = ['src/main/jniLibs']
+            // Единый APK с данными игры и Community Remaster:
+            //   -PgameAssetsDir=<папка assets> (game/data/... + game_files.txt из make-bundle-assets.py)
+            // Без свойства собирается обычный APK без данных (данные кладутся в OBB).
+            def gameAssets = project.findProperty('gameAssetsDir')
+            if (gameAssets) {
+                assets.srcDirs += [file(gameAssets)]
+            }
         }
     }
 

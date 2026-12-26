@@ -127,8 +127,11 @@ cargo test  --profile fast --target-dir target/agent -- --test-threads=1
   собраны `tools/comrem/apply.py` (вариант Remaster + HD-модели/оружие/OST, HD-интерфейс 16:9 1920×1080,
   шрифты схемы Arial 16/14) и залиты в OBB через `tools/android/push-data.sh`; проверены HD-главное меню,
   «Новая игра», вступление, HUD 16:9, `r1m1`, HD-КУЗОВ, HD-КАРТА, игровое меню, стик, кнопки и обзор камеры.
-  Не проверены: звук на слух, буфер обмена JNI, видео (нет `ffmpeg` CLI), реальное устройство, моды (SDP,
-  Absque Nota, Booster Mod и др. — нужны их данные).
+  **Единый APK** (`-PgameAssetsDir=...`, данные ComRem в `assets/game/data` + `game_files.txt`, 846 МБ):
+  чистая установка без OBB, распаковка 7972 файлов ~6–7 с, «Новый профиль» → «Создать», HD-меню, `r1m1`,
+  HD-HUD и тач-управление — проверены. Обычная сборка из CI без данных — ~28 МБ (`.so` без отладочных
+  символов). Не проверены: звук на слух, буфер обмена JNI, видео (нет `ffmpeg` CLI), реальное устройство,
+  моды (SDP, Absque Nota, Booster Mod и др. — нужны их данные).
 
 Ещё не проверено вживую: окно/ввод/захват мыши и звук на Linux (Wayland/X11), живые окна Windows/macOS,
 реальное Android-устройство.
@@ -139,8 +142,8 @@ cargo test  --profile fast --target-dir target/agent -- --test-threads=1
       Android-джобы в `.github/workflows/ci.yml`.
 - [x] Каркас Android: `lib`+`bin`, `android_main`, поиск данных, шрифты `/system/fonts`, сборка `libferrum_machina.so`
       с NDK r27c; [x] touch-ввод и экранные органы управления (`src/touch.rs`), жизненный цикл с автосейвом,
-      буфер обмена JNI, Gradle-проект и debug APK в CI; [ ] проверка на устройстве/эмуляторе, видео Android,
-      IME, x86_64, release-подпись/AAB (`STACK.md`).
+      буфер обмена JNI, Gradle-проект и debug APK в CI, единый APK с данными ComRem (проверено на эмуляторе);
+      [ ] реальное устройство, видео Android, IME, x86_64, release-подпись/AAB (`STACK.md`).
 - [x] Убрать `windows` crate и `d3dcompiler_47.dll`: `.fx` на всех ОС идёт через `libvkd3d-shader`.
 - [ ] Поддержка `.fx` в полном объёме: vkd3d-shader 1.11 не тянет `sampler_state` и
       `uniform initializer` — нужна версия 2.x или вендоринг; тесты на реальных `.fx` модов.

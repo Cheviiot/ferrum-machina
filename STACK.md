@@ -54,8 +54,9 @@ gradle -p android assembleDebug
 Скрипт `tools/android/build-lib.sh [fast|debug|release] [arm64-v8a|x86_64]` сам выставляет переменные NDK
 (`CC_*_linux_android`, `AR_*`, линкер) и `build.rs` добавляет `-Wl,-z,max-page-size=16384` (Android 15+, страницы 16 КБ).
 **Проверено на эмуляторе Android 16 (API 36, x86_64 + ARM-трансляция, Androidbox):**
-- CI собирает **debug APK** (артефакт `ferrum-machina-android-debug`, ~45 МБ сжатого .so-содержимого), установка
-  `adb install -r app-debug.apk` работает (постоянный `android/app/debug.keystore`), запуск `NativeActivity` — ок.
+- CI собирает **debug APK** без данных (артефакт `ferrum-machina-android-debug`, ~28 МБ: `.so` после
+  `llvm-strip --strip-unneeded` 25,6 МБ вместо 201 МБ с отладочными символами), установка `adb install -r
+  app-debug.apk` работает (постоянный `android/app/debug.keystore`), запуск `NativeActivity` — ок.
 - Данные игры: `data` лежит в `Android/obb/org.ferrummachina.game/game/data` (OBB читается приложением);
   при первом запуске движок копирует их во внутренний `files/game` (6985 файлов, 0.9 ГБ за ~2.5 с на эмуляторе) —
   туда же пишутся профили, сейвы и настройки (OBB только для чтения: запись туда даёт `Permission denied`).
@@ -77,6 +78,25 @@ gradle -p android assembleDebug
   КУЗОВ (HD-снаряжение), КАРТА (HD-карта), игровое меню («Выйти из игры»), стик, кнопки, обзор камеры.
   Заливка данных в OBB: `tools/android/push-data.sh <папка игры> <serial>` (потоковый tar), затем
   `adb shell pm clear org.ferrummachina.game` для повторного переноса OBB → `files/game`.
+- **Единый APK** (данные игры + ComRem внутри APK, OBB не нужен):
+  - `tools/android/make-bundle-assets.py <папка игры> <assets>` делает жёсткие ссылки `game/data/...`
+    (без `profiles`, `exm_config.xml`, `config.cfg_`, `mod_manifest.yaml`) и список `game_files.txt`
+    (7972 файла, 1,12 ГБ). Папки с именем на `_` пропускаются: aapt2 их в APK не кладёт (в данных это
+    только неиспользуемая `models/roads/_road_country`), список совпадает с содержимым APK.
+  - Сборка: `gradle -p android assembleDebug -PgameAssetsDir=<assets>` (без свойства — обычный APK без
+    данных, как в CI). `src/lib.rs::copy_bundled_game` читает `assets/game_files.txt` (AAssetDir не
+    перечисляет подпапки) и при первом запуске распаковывает `assets/game/data` во внутренний
+    `files/game` (на эмуляторе 7972 файла за ~6–7 с, Toast о распаковке); если данных в APK нет —
+    прежний путь OBB/внешнего каталога. Профили и сейвы не вшиваются: при чистой установке игра
+    предлагает создать профиль.
+  - Проверено на эмуляторе Android 16: чистая установка `adb uninstall` + `install -r`, OBB удалён,
+    распаковка 0 пропусков, HD-меню, «Новый профиль» → «Создать», «Новая игра» → `r1m1` (~7,6 с), HD-HUD,
+    стик/кнопки/обзор камеры; APK 846 МБ (debug-подпись, `sha256 5589ff1d…`), сохранён как
+    `/home/cheviiot/Project/Games/ferrum-machina-android-full.apk`. В APK входят лицензионные данные
+    игры и ComRem — только для личного использования, не для публикации.
+  - Локальная сборка (на машине владельца): JDK 17, Android SDK platform 34 + build-tools 34.0.0, Gradle 8.9
+    в `/home/cheviiot/Project/Games/android-build-tools/{jdk,sdk,gradle-8.9}`:
+    `JAVA_HOME=.../jdk ANDROID_HOME=.../sdk gradle-8.9/bin/gradle -p android assembleDebug -PgameAssetsDir=...`.
 - Рендер: Vulkan (RADV Phoenix через ARM-трансляцию), ~30 мс/кадр на эмуляторе; блум и прибой загружаются.
 - Не проверено на Android: звук на слух, буфер обмена JNI, видео (на Android нет `ffmpeg` CLI — ролики
   пропускаются, задача 607), реальное устройство (Mali/Adreno), моды (SDP, Absque Nota, Booster Mod и др.,
@@ -88,10 +108,11 @@ gradle -p android assembleDebug
 - `AndroidManifest.xml`: `android.app.NativeActivity`, `android:screenOrientation="landscape"`,
   `android:configChanges="orientation|keyboardHidden|screenSize"`, тема без ActionBar;
 - `minSdkVersion 26`, `targetSdkVersion 34+`; пакет, например `org.ferrummachina.game`;
-- данные игры в APK не входят: пользователь кладёт папку `data` (лицензионная копия; для ремастера —
-  подготовленную `tools/comrem/apply.py`) в **`Android/obb/org.ferrummachina.game/game/data`**
+- данные игры в обычном APK не входят: пользователь кладёт папку `data` (лицензионная копия; для
+  ремастера — подготовленную `tools/comrem/apply.py`) в **`Android/obb/org.ferrummachina.game/game/data`**
   (`tools/android/push-data.sh <папка игры> <serial>` / файловый менеджер) — движок найдёт её сам
-  (`obb_path()/game`). OBB доступен приложению только на чтение, поэтому при первом запуске `data`
+  (`obb_path()/game`); в едином APK (`-PgameAssetsDir=...`) данные лежат в `assets/game/data` и
+  распаковываются при первом запуске. OBB доступен приложению только на чтение, поэтому при первом запуске `data`
   автоматически переносится во внутренний `files/game` (туда движок пишет профили, сейвы, настройки);
   прогресс — в logcat (`Ferrum Machina: перенос данных игры…`). Внутренний каталог также можно заполнить
   через `run-as` (debug) — `tools`/`adb`; внешний `Android/data/<pkg>/files` приложению на Android 11+
