@@ -2766,7 +2766,8 @@ impl App {
         self.menu.as_ref().and_then(|m| m.settings.graphics.frame_cap(self.focused))
     }
 
-    /// Обработать касание: в меню/окнах — как мышь, в езде — стик и экранные кнопки.
+    /// Обработать касание: в меню/окнах — как мышь; в езде — стик, экранные кнопки и обзор камеры
+    /// перетаскиванием по свободному месту экрана (как движение мыши в оригинале).
     fn handle_touch(&mut self, touch: winit::event::Touch) {
         self.touch.used = true;
         let Some((space, window)) = self.touch_space() else { return };
@@ -2797,8 +2798,28 @@ impl App {
             }
             return;
         }
-        let ui_mode = self.menu_open() || self.modal_running() || self.talking()
-            || self.state.as_ref().is_some_and(|s| s.drive.is_none() || s.free);
+        // Свободная камера (карта без машины игрока): касание — обзор, как движение мыши в оригинале.
+        let free_camera = !self.menu_open() && !self.modal_running() && !self.talking()
+            && self.state.as_ref().is_some_and(|s| s.drive.is_none() || s.free);
+        if free_camera {
+            match touch.phase {
+                TouchPhase::Started if self.touch.camera_id.is_none() => {
+                    self.touch.camera_id = Some(touch.id);
+                    self.touch.camera_last = screen;
+                }
+                TouchPhase::Moved if self.touch.camera_id == Some(touch.id) => {
+                    let (dx, dy) = (screen.0 - self.touch.camera_last.0, screen.1 - self.touch.camera_last.1);
+                    self.touch.camera_last = screen;
+                    self.touch_look(dx, dy);
+                }
+                TouchPhase::Ended | TouchPhase::Cancelled if self.touch.camera_id == Some(touch.id) => {
+                    self.touch.camera_id = None;
+                }
+                _ => {}
+            }
+            return;
+        }
+        let ui_mode = self.menu_open() || self.modal_running() || self.talking();
         match touch.phase {
             TouchPhase::Started => {
                 if ui_mode {
@@ -2836,6 +2857,12 @@ impl App {
                         self.imp.set_impulse(impulse, false, mode);
                         self.dispatch_impulses();
                     }
+                    return;
+                }
+                // Свободное место экрана — обзор камеры перетаскиванием.
+                if self.touch.camera_id.is_none() {
+                    self.touch.camera_id = Some(touch.id);
+                    self.touch.camera_last = screen;
                 }
             }
             TouchPhase::Moved => {
@@ -2847,6 +2874,10 @@ impl App {
                 } else if self.touch.stick_id == Some(touch.id) {
                     self.touch.update_stick(ip, layout.stick_radius * 1.15);
                     self.touch_apply();
+                } else if self.touch.camera_id == Some(touch.id) {
+                    let (dx, dy) = (screen.0 - self.touch.camera_last.0, screen.1 - self.touch.camera_last.1);
+                    self.touch.camera_last = screen;
+                    self.touch_look(dx, dy);
                 }
             }
             TouchPhase::Ended | TouchPhase::Cancelled => {
@@ -2858,6 +2889,9 @@ impl App {
                         self.inventory_mouse("up", 0.0);
                     }
                 }
+                if self.touch.camera_id == Some(touch.id) {
+                    self.touch.camera_id = None;
+                }
                 if self.touch.stick_id == Some(touch.id) {
                     self.touch.stick_id = None;
                     self.touch.stick_vec = (0.0, 0.0);
@@ -2867,6 +2901,28 @@ impl App {
                     self.touch.buttons.retain(|&(id, _)| id != touch.id);
                     self.touch_apply();
                 }
+            }
+        }
+    }
+
+    /// Поворот камеры движением пальца — как движение мыши (`OnGameMouse`): оси и чувствительность
+    /// из профиля (`PP_MOUSE_SENSITIVITY`, переворот осей) сохраняются.
+    fn touch_look(&mut self, dx: f32, dy: f32) {
+        // Перевод пикселей касания в «пиксели мыши»: свайп ~500 px поворачивает камеру примерно на 65°.
+        const TOUCH_GAIN: f32 = 0.015;
+        let (mut dx, mut dy) = (dx * TOUCH_GAIN, dy * TOUCH_GAIN);
+        if let Some(s) = self.menu.as_ref().map(|m| &m.settings) {
+            dx *= s.mouse_sensitivity * if s.flip_x { -1.0 } else { 1.0 };
+            dy *= s.mouse_sensitivity * if s.flip_y { -1.0 } else { 1.0 };
+        }
+        let Some(state) = &mut self.state else { return };
+        if state.drive.is_none() || state.free {
+            state.camera.turn(dx * drive::MOUSE_SENSITIVITY, -dy * drive::MOUSE_SENSITIVITY);
+            return;
+        }
+        if let Some(drive) = state.drive.as_mut() {
+            if !drive.modal() {
+                drive.turn_camera(dx, dy);
             }
         }
     }

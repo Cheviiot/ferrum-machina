@@ -180,6 +180,9 @@ pub struct Touch {
     pub buttons: Vec<(u64, Button)>,
     /// Момент касания в катсцене: короткое — следующая реплика, долгое — пропуск катсцены.
     pub cine_down: Option<std::time::Instant>,
+    /// Касание-обзор камеры (перетаскивание по свободному месту экрана): номер касания и прошлая точка в пикселях окна.
+    pub camera_id: Option<u64>,
+    pub camera_last: (f32, f32),
     /// Какие удерживаемые импульсы сейчас нажаты нашими кнопками/стиком.
     held: Vec<&'static str>,
     last_space: (f32, f32),
@@ -202,6 +205,8 @@ impl Touch {
             stick_vec: (0.0, 0.0),
             buttons: Vec::new(),
             cine_down: None,
+            camera_id: None,
+            camera_last: (0.0, 0.0),
             held: Vec::new(),
             last_space: (0.0, 0.0),
             font: None,
@@ -220,6 +225,7 @@ impl Touch {
         self.stick_vec = (0.0, 0.0);
         self.buttons.clear();
         self.held.clear();
+        self.camera_id = None;
     }
 
     /// Снять удерживаемые импульсы без разбора очереди событий (безопасно внутри заимствования состояния).
@@ -231,6 +237,7 @@ impl Touch {
         self.stick_id = None;
         self.stick_vec = (0.0, 0.0);
         self.buttons.clear();
+        self.camera_id = None;
         had
     }
 
