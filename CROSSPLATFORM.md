@@ -17,21 +17,25 @@
   обход каталогов шрифтов. Алиасы: Arial → Liberation Sans/Helvetica, Lucida Console → DejaVu
   Sans Mono/Menlo, Impact, Comic Sans, Times New Roman и т. п. GDI-растеризация удалена.
 - **Буфер обмена консоли** (`src/console.rs`) — `arboard` на всех ОС; Win32 Clipboard API удалён.
-- **DX9-шейдеры** (`src/render/dx9.rs`) — MojoShader собирается на всех ОС; `.fx`:
-  - Windows — системный `d3dcompiler_47.dll` (запасной путь);
-  - Linux/Unix — `libvkd3d-shader` через `dlopen` (имя библиотеки или путь в `EXM_VKD3D_SHADER`);
+- **Шейдеры из данных игры (формат DX9)** (`src/render/dx9.rs`) — это формат шейдеров игры и модов
+  (`.fx`, `.asm`), а не Windows API: DirectX нигде не вызывается. MojoShader (C) собирается на всех ОС
+  и переводит DX9-байткод в SPIR-V, Naga — в WGSL; рендер идёт через Vulkan/Metal/wgpu.
+  - `.fx` компилирует `libvkd3d-shader` через `dlopen` на всех ОС (Linux/Unix — `libvkd3d-shader.so.1`/
+    `.dylib`, Windows — `vkd3d-shader.dll`/`libvkd3d-shader.dll`, либо путь в `EXM_VKD3D_SHADER`);
+    если библиотеки нет — материал остаётся встроенным (как и было для неподдерживаемых `.fx`).
   - `.asm` (игровой `post_composite_ps20.asm`, `ps_1_1`) собирается собственным мини-ассемблером
-    на всех ОС; блум работает и на Linux. Для остальных `.asm` на Windows остаётся `D3DAssemble`.
+    на всех ОС; блум работает и на Linux.
   - Материалы `.fx` (`render/game_material.rs`) и блум (`render/post/game_bloom.rs`) включены на
-    всех ОС.
+    всех ОС. `d3dcompiler_47.dll` и crate `windows` удалены полностью.
 - **Пути данных** (`src/ci.rs`) — регистронезависимый поиск (как Windows) в `Game::resolve`,
   `xml::load`, `dds::load`, `gam::Model::load`; пути с `\` и любым регистром из данных игры и модов
   работают на Linux.
 - **Иконка окна** — из `ferrum-machina.ico` на всех ОС (на Windows также встроена в exe ресурсом).
 - **Имя машины** для Lua `GetComputerName` — `COMPUTERNAME` (Windows) / `HOSTNAME` (Unix), без
   Win32 API.
-- **Зависимости**: `windows-sys` из общего списка убран; crate `windows` остаётся только под
-  `cfg(windows)` как необязательный запасной компилятор `.fx`.
+- **Зависимости**: crate `windows` и `windows-sys` удалены из Cargo.toml совсем. На Windows остались
+  только две сырые функции `kernel32` в `main.rs` (мгновенный выход `TerminateProcess` и определение
+  запуска под Wine/Proton); всё остальное — кроссплатформенные крейты.
 
 ## Имя и совместимость
 
@@ -88,10 +92,10 @@ Windows-сборки (CI настроен, но результаты должн�
 ## План дальнейшей доработки
 
 - [ ] Прогнать CI на GitHub Actions (Linux — обязательный, macOS/Windows — до зелёного).
-- [ ] Убрать `windows` crate из зависимостей: `.fx` на Windows через `libvkd3d-shader` (или
-      встроенный минимальный компилятор), FXC — только опцией.
+- [x] Убрать `windows` crate и `d3dcompiler_47.dll`: `.fx` на всех ОС идёт через `libvkd3d-shader`.
 - [ ] Поддержка `.fx` в полном объёме: vkd3d-shader 1.11 не тянет `sampler_state` и
       `uniform initializer` — нужна версия 2.x или вендоринг; тесты на реальных `.fx` модов.
+      (Либо собственный кроссплатформенный компилятор `.fx`/HLSL.)
 - [ ] Аудит оставшихся прямых `std::fs::read` в загрузчиках данных — провести через `ci::resolve`.
 - [ ] Живое окно и звук: Wayland, X11, Windows; проверить `Locked`-захват мыши на Wayland.
 - [ ] Проверка с Community Remaster и модами (SDP, Absque Nota, Booster Mod и др.).

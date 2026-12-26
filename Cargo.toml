@@ -33,18 +33,12 @@ arboard = { version = "3", default-features = false }
 # Системные шрифты окон на всех ОС: поиск файла по семейству/начертанию и растеризация `ab_glyph`.
 ab_glyph = "0.2"
 fontdb = { version = "0.24", default-features = false, features = ["std", "fs"] }
-# Игровые DX9-шейдеры (`render/dx9.rs`): MojoShader переводит DX9-байткод в SPIR-V, Naga — в WGSL.
+# Шейдеры данных игры (формат DX9, `render/dx9.rs`): MojoShader переводит байткод в SPIR-V, Naga — в WGSL.
 mojoshader = { path = "vendor/mojoshader" }
 naga = { version = "24", features = ["spv-in", "wgsl-out"] }
 spirv = "0.3"
-
-# libvkd3d-shader (Linux/Unix) подключается во время работы для компиляции игровых `.fx` в FX-байткод.
-[target.'cfg(not(windows))'.dependencies]
+# libvkd3d-shader подключается во время работы (на всех ОС) для компиляции `.fx` в FX-байткод.
 libloading = "0.8"
-
-# Компилятор `.fx` на Windows: системный `d3dcompiler_47.dll` (на Linux/Unix — libvkd3d-shader через dlopen).
-[target.'cfg(windows)'.dependencies]
-windows = { version = "0.58", features = ["Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D_Fxc", "Win32_Foundation"] }
 
 [profile.dev]
 opt-level = 1

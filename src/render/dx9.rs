@@ -1,81 +1,12 @@
-//! Перевод игрового DX9-байткода в обычный модуль Naga.
-//!
-//! На Windows `.fx` компилирует системный `d3dcompiler_47.dll` (`D3DCompileFromFile`), а `.asm` собирает
-//! `D3DAssemble`. На Linux/Unix `.fx` компилирует `libvkd3d-shader` (подключается во время работы, если
-//! установлена), а `ps_1_1`-ассемблер для игрового `post_composite_ps20.asm` встроен ниже.
+//! Шейдеры из данных игры (формат Direct3D 9: `.fx` и `.asm`) → SPIR-V → Naga → WGSL.
+//! Это не привязка к Windows/DirectX: DX9-байткод — формат файлов шейдеров игры и модов, его переводят
+//! кроссплатформенные MojoShader (C, собирается на всех ОС) и Naga. `.fx` компилирует `libvkd3d-shader`
+//! (подключается во время работы на всех ОС; путь — в `EXM_VKD3D_SHADER`), если библиотеки нет — материал
+//! остаётся встроенным. `ps_1_1`-ассемблер для игрового `post_composite_ps20.asm` (блум) встроен ниже.
 
 use anyhow::{bail, Context, Result};
 use spirv::{Decoration, Op, StorageClass};
 use std::path::Path;
-
-#[cfg(windows)]
-mod windows_dx9 {
-    use super::*;
-    use std::ffi::{c_void, CStr};
-    use std::os::windows::ffi::OsStrExt;
-    use windows::core::HRESULT;
-    use windows::Win32::Graphics::Direct3D::{Fxc::{D3DCOMPILE_ENABLE_BACKWARDS_COMPATIBILITY, D3DCOMPILE_NO_PRESHADER}, ID3DBlob};
-
-    #[link(name = "kernel32")]
-    extern "system" {
-        fn LoadLibraryA(name: *const u8) -> *mut c_void;
-        fn GetProcAddress(module: *mut c_void, name: *const u8) -> *const c_void;
-    }
-
-    fn compiler_proc(name: &CStr) -> Option<*const c_void> {
-        static COMPILER: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
-        let dll = *COMPILER.get_or_init(|| unsafe { LoadLibraryA(c"d3dcompiler_47.dll".as_ptr().cast()) as usize });
-        (dll != 0).then(|| unsafe { GetProcAddress(dll as *mut c_void, name.as_ptr().cast()) }).filter(|p| !p.is_null())
-    }
-
-    fn blob(blob: &ID3DBlob) -> &[u8] {
-        unsafe { std::slice::from_raw_parts(blob.GetBufferPointer().cast(), blob.GetBufferSize()) }
-    }
-
-    pub fn assemble(path: &Path) -> Result<(naga::Module, Vec<usize>)> {
-        type Assemble = unsafe extern "system" fn(
-            *const u8, usize, *const u8, *const c_void, *const c_void, u32,
-            *mut Option<ID3DBlob>, *mut Option<ID3DBlob>,
-        ) -> HRESULT;
-        static ASSEMBLE: std::sync::OnceLock<Option<Assemble>> = std::sync::OnceLock::new();
-        let assemble = ASSEMBLE.get_or_init(|| compiler_proc(c"D3DAssemble")
-            .map(|entry| unsafe { std::mem::transmute::<_, Assemble>(entry) })).context("D3DAssemble недоступен")?;
-        let source = std::fs::read(path)?;
-        let (mut code, mut errors) = (None, None);
-        let hr = unsafe {
-            assemble(source.as_ptr(), source.len(), std::ptr::null(), std::ptr::null(), std::ptr::null(),
-                0, &mut code, &mut errors)
-        };
-        if let Err(error) = hr.ok() {
-            bail!("{error}: {}", errors.as_ref().map_or_else(String::new, |e| String::from_utf8_lossy(blob(e)).trim_end_matches('\0').to_owned()));
-        }
-        super::translate(blob(&code.context("D3DAssemble не вернул байткод")?))
-    }
-
-    pub fn compile_effect(path: &Path) -> Result<mojoshader::Effect> {
-        type Compile = unsafe extern "system" fn(
-            *const u16, *const c_void, *const c_void, *const u8, *const u8, u32, u32,
-            *mut Option<ID3DBlob>, *mut Option<ID3DBlob>,
-        ) -> HRESULT;
-        static COMPILE: std::sync::OnceLock<Option<Compile>> = std::sync::OnceLock::new();
-        let compile = COMPILE.get_or_init(|| compiler_proc(c"D3DCompileFromFile")
-            .map(|entry| unsafe { std::mem::transmute::<_, Compile>(entry) })).context("D3DCompileFromFile недоступен")?;
-        let path: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
-        let (mut code, mut errors) = (None, None);
-        // Системный обработчик #include относительно файла. /Op оставляет вычисления в GPU-шейдере.
-        let hr = unsafe {
-            compile(path.as_ptr(), std::ptr::null(), std::ptr::without_provenance(1), std::ptr::null(),
-                c"fx_2_0".as_ptr().cast(), D3DCOMPILE_NO_PRESHADER | D3DCOMPILE_ENABLE_BACKWARDS_COMPATIBILITY, 0, &mut code, &mut errors)
-        };
-        if let Err(error) = hr.ok() {
-            bail!("{error}: {}", errors.as_ref().map_or_else(String::new, |e| String::from_utf8_lossy(blob(e)).trim_end_matches('\0').to_owned()));
-        }
-        mojoshader::Effect::parse(blob(&code.context("D3DCompile не вернул байткод")?)).context("некорректный FX")
-    }
-}
-
-#[cfg(windows)]
-pub use windows_dx9::{assemble, compile_effect};
 
 /// MojoShader выдаёт совмещённые текстуры и сэмплеры, а wgpu привязывает их отдельно.
 /// В незалинкованном экранном шейдере входы назначаем последовательно.
@@ -168,8 +99,7 @@ pub fn parse_spirv(bytes: &[u8]) -> Result<naga::Module> {
     Ok(naga::front::spv::parse_u8_slice(bytemuck::cast_slice(&words), &options)?)
 }
 
-#[cfg(not(windows))]
-mod unix_dx9 {
+mod backend {
     use super::*;
     use std::ffi::{c_char, c_void, CStr, CString};
     use std::path::PathBuf;
@@ -407,7 +337,7 @@ mod unix_dx9 {
             if let Ok(path) = std::env::var("EXM_VKD3D_SHADER") {
                 names.push(path);
             }
-            for name in ["libvkd3d-shader.so.1", "libvkd3d-shader.so", "libvkd3d-shader.1.dylib", "libvkd3d-shader.dylib"] {
+            for name in ["libvkd3d-shader.so.1", "libvkd3d-shader.so", "libvkd3d-shader.1.dylib", "libvkd3d-shader.dylib", "vkd3d-shader.dll", "libvkd3d-shader.dll"] {
                 names.push(name.to_string());
             }
             names.iter().find_map(|name| load_vkd3d(name))
@@ -556,5 +486,4 @@ mod unix_dx9 {
     }
 }
 
-#[cfg(not(windows))]
-pub use unix_dx9::{assemble, compile_effect};
+pub use backend::{assemble, compile_effect};
