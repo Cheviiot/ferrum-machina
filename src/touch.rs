@@ -39,6 +39,10 @@ fn asset_texture(name: &str) -> Option<PathBuf> {
     loaded.contains(name).then(|| PathBuf::from(format!("mem:touch/{name}")))
 }
 
+/// Перевод пикселей касания-обзора в «отсчёты мыши» (как `DeviceEvent::MouseMotion`): при чувствительности
+/// по умолчанию (0,5) свайп ~500 px поворачивает камеру примерно на 65° (`500 × 1,5 × 0,5 × 0,172 ≈ 64,5°`).
+pub const LOOK_GAIN: f32 = 1.5;
+
 pub const DISC_TEXTURE: &str = "mem:touch/disc";
 pub const RING_TEXTURE: &str = "mem:touch/ring";
 
@@ -403,6 +407,13 @@ impl Touch {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn look_gain_is_comfortable() {
+        // Свайп 500 px при чувствительности профиля по умолчанию (0,5) — около 65° поворота камеры.
+        let deg = 500.0 * LOOK_GAIN * 0.5 * crate::drive::MOUSE_SENSITIVITY;
+        assert!((55.0..75.0).contains(&deg), "{deg}");
+    }
 
     #[test]
     fn layout_hits_controls() {

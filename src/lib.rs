@@ -2908,9 +2908,9 @@ impl App {
     /// Поворот камеры движением пальца — как движение мыши (`OnGameMouse`): оси и чувствительность
     /// из профиля (`PP_MOUSE_SENSITIVITY`, переворот осей) сохраняются.
     fn touch_look(&mut self, dx: f32, dy: f32) {
-        // Перевод пикселей касания в «пиксели мыши»: свайп ~500 px поворачивает камеру примерно на 65°.
-        const TOUCH_GAIN: f32 = 0.015;
-        let (mut dx, mut dy) = (dx * TOUCH_GAIN, dy * TOUCH_GAIN);
+        // Перевод пикселей касания в «отсчёты мыши» (как у `DeviceEvent::MouseMotion`): при чувствительности
+        // по умолчанию (0,5) свайп ~500 px поворачивает камеру примерно на 65°.
+        let (mut dx, mut dy) = (dx * touch::LOOK_GAIN, dy * touch::LOOK_GAIN);
         if let Some(s) = self.menu.as_ref().map(|m| &m.settings) {
             dx *= s.mouse_sensitivity * if s.flip_x { -1.0 } else { 1.0 };
             dy *= s.mouse_sensitivity * if s.flip_y { -1.0 } else { 1.0 };
