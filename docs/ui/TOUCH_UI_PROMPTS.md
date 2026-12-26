@@ -81,6 +81,23 @@ amber-orange light (#ffb347), faint orange edge halo, same framing and silhouett
 - **Ручка активная** (`stick_knob_active.png`): `same knob, warm amber glow from the center cross and rim,
   pressed lighting, isolated on transparent background`.
 
+### Вариант одним листом (4×2)
+
+Если модель умеет сетки спрайтов, можно получить весь набор одним кадром (одинаковый стиль и свет):
+
+```
+Game UI sprite sheet, 4 columns by 2 rows grid on a transparent background, 8 equal cells, each cell
+contains one round 512px button (the 8th cell is empty/transparent): row 1: (1) three artillery shells
+with muzzle flash, (2) truck air horn with sound waves, (3) handbrake lever with brake disc and padlock,
+(4) vintage camera lens with eye and arrows; row 2: (5) stacked wooden cargo crates, (6) folded worn map
+with compass rose, (7) three riveted iron menu bars, (8) empty. All buttons: dark gunmetal steel disc,
+thick worn rusty-brass beveled rim, rivets, engraved icons in worn mustard-khaki paint, chipped olive and
+rust paint, top-left bevel highlight, bottom-right inner shadow, Ex Machina / Hard Truck Apocalypse
+(2005) post-apocalyptic UI style, crisp 2D game sprites, centered, no text, no letters, no watermark.
+```
+
+После генерации лист разрезать на 7 файлов `btn_*.png` (по 512×512).
+
 ## 5. Дополнительно (опционально, если захочется полный набор)
 
 - **Пауза** (`btn_pause.png`): две вертикальные рифлёные стальные полосы.
