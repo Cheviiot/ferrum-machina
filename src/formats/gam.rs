@@ -191,7 +191,8 @@ pub struct Model {
 
 impl Model {
     pub fn load(path: &Path) -> Result<Self> {
-        crate::perf::file(crate::perf::Disk::Model, path, || Self::load_now(path))
+        let path = crate::ci::resolve(path);
+        crate::perf::file(crate::perf::Disk::Model, &path, || Self::load_now(&path))
     }
 
     /// Модель из общего кэша разобранных (№240): сборка машин боя (`vehicle::build_with`) зовётся на каждое появление

@@ -141,7 +141,8 @@ pub fn read_text(path: &Path) -> Result<String> {
 }
 
 pub fn load(path: &Path) -> Result<Element> {
-    crate::perf::file(crate::perf::Disk::Xml, path, || load_now(path))
+    let path = crate::ci::resolve(path);
+    crate::perf::file(crate::perf::Disk::Xml, &path, || load_now(&path))
 }
 
 fn load_now(path: &Path) -> Result<Element> {

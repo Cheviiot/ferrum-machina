@@ -25,7 +25,8 @@ pub struct Texture {
 }
 
 pub fn load(path: &Path) -> Result<Texture> {
-    crate::perf::file(crate::perf::Disk::Texture, path, || load_now(path))
+    let path = crate::ci::resolve(path);
+    crate::perf::file(crate::perf::Disk::Texture, &path, || load_now(&path))
 }
 
 fn load_now(path: &Path) -> Result<Texture> {

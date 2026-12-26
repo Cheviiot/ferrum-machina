@@ -12,6 +12,7 @@ pub const RELEASE: &str = "Ex Machina on Rust public alpha v 0.2.4.0";
 static ALLOC: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 mod camera;
+mod ci;
 mod cpp;
 mod cinematic;
 mod drive;

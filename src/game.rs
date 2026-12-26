@@ -192,7 +192,7 @@ impl Game {
 
     /// Путь из данных игры (`data\models\x.gam`) в путь на диске.
     pub fn resolve(&self, game_path: &str) -> PathBuf {
-        self.root.join(game_path.replace('\\', "/"))
+        crate::ci::resolve(&self.root.join(game_path.replace('\\', "/")))
     }
 
     /// Все модели `animmodels.xml`: id и файл.
