@@ -449,6 +449,9 @@ pub extern "C" fn android_main(app: winit::platform::android::activity::AndroidA
         dirs.push(p.join("game"));
         dirs.push(p);
     }
+    for dir in &dirs {
+        eprintln!("Ferrum Machina: каталог игры {} — data/maps {}", dir.display(), if dir.join("data/maps").is_dir() { "есть" } else { "нет" });
+    }
     if let Ok(mut g) = ANDROID_GAME_DIRS.lock() {
         *g = dirs;
     }
