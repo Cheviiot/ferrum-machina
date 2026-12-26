@@ -57,7 +57,7 @@
 <img width="2560" height="1440" alt="image" src="https://github.com/user-attachments/assets/ae710394-b42c-44ce-8684-112a70e68f9c" />
 
 Так как модификация не предполагает изменения файлов игры, новые строковые значения вынесены отдельно и сохраняются в `exm-rust_strings.xml` при первом запуске.
-English variant with every release: download `exm-rust_strings_en.xml` and save it like `exm-rust_strings.xml` next to exm-rust.exe in the game folder root.
+English variant: `lang/ferrum-machina_strings_en.xml` — save it as `ferrum-machina_strings.xml` next to `ferrum-machina` in the game folder root (the legacy name `exm-rust_strings.xml` is still read if the new file is absent).
 
 ## Рекомендуемые системные требования
 
