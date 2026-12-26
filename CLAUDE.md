@@ -1573,8 +1573,8 @@ cp1251, см. `emagent/CLAUDE.md`.
 Не подгоняй счётчики под очередную версию карты. Не пропускай проверки молча при отсутствии файлов.
 
 Для старых интеграционных сценариев с целыми картами, моделями, роликами и Lua есть отдельный прогон.
-Из `engine` один раз создай локальный снимок командой `python tools/freeze_tests.py "../Ex Machina Community Remaster"`
-из эталонной установки. На этой машине он уже создан. Папка `target/test-snapshot-v1` не входит в git,
+Из корня репозитория один раз создай локальный снимок командой `python tools/freeze_tests.py "../Ex Machina Community Remaster"`
+из эталонной установки (в форке снимка ComRem на машине нет — интеграционные тесты `#[ignore]` пропускаются). На этой машине он уже создан. Папка `target/test-snapshot-v1` не входит в git,
 не обновляется из игры и удаляется при очистке всего `target`. Профили в неё не копируются.
 Проверка снимка без запуска тестов — `python tools/freeze_tests.py`. Не перезаписывай снимок при правках игры.
 Полный прогон — `cargo test --profile fast --target-dir target/agent -- --include-ignored`,
@@ -1588,12 +1588,8 @@ Windows выделяет физические страницы по мере и�
 Курсор меню не зависит от скрытия HUD по F7: в `App::handle_window_event` исключение
 `menu_shown` нужно и для `interface_hidden`, и для катсцены (issue #42).
 
-Rust поставлен через winget; в Git Bash его нет в `PATH`:
-
-```bash
-export PATH="/c/Users/Dmitri/.cargo/bin:$PATH"
-cd engine && cargo build --release && cargo test --release
-```
+Руст в форке — обычный `rustup` (при необходимости `export PATH="$HOME/.cargo/bin:$PATH"`); сборка и тесты из
+корня репозитория командами выше (`cargo build --profile fast --target-dir target/agent` и т. д.).
 
 **Проверки агентов — профилем `fast`** (17.11.2026, просьба пользователя): `cargo build --profile fast --target-dir
 target/agent` → `target/agent/fast/ferrum-machina`, тесты — `cargo test --profile fast --target-dir target/agent`.
