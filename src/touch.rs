@@ -113,6 +113,8 @@ pub struct Touch {
     pub stick_vec: (f32, f32),
     /// Активные касания кнопок: номер касания и кнопка.
     pub buttons: Vec<(u64, Button)>,
+    /// Момент касания в катсцене: короткое — следующая реплика, долгое — пропуск катсцены.
+    pub cine_down: Option<std::time::Instant>,
     /// Какие удерживаемые импульсы сейчас нажаты нашими кнопками/стиком.
     held: Vec<&'static str>,
     last_space: (f32, f32),
@@ -134,6 +136,7 @@ impl Touch {
             stick_origin: (0.0, 0.0),
             stick_vec: (0.0, 0.0),
             buttons: Vec::new(),
+            cine_down: None,
             held: Vec::new(),
             last_space: (0.0, 0.0),
             font: None,

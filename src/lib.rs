@@ -128,7 +128,7 @@ use std::time::Instant;
 use winit::application::ApplicationHandler;
 use winit::event::{DeviceEvent, ElementState, MouseButton, MouseScrollDelta, TouchPhase, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
-use winit::keyboard::{KeyCode, PhysicalKey};
+use winit::keyboard::{Key, KeyCode, NamedKey, PhysicalKey};
 use winit::window::{Window, WindowId};
 
 const USAGE: &str = "\
@@ -438,7 +438,7 @@ pub(crate) fn android_game_dirs() -> Vec<PathBuf> {
 #[no_mangle]
 pub extern "C" fn android_main(app: winit::platform::android::activity::AndroidApp) {
     android_logger::init_once(
-        android_logger::Config::default().with_max_level(log::LevelFilter::Info).with_tag("FerrumMachina"),
+        android_logger::Config::default().with_max_level(log::LevelFilter::Warn).with_tag("FerrumMachina"),
     );
     let mut dirs = Vec::new();
     if let Some(p) = app.external_data_path() {
@@ -2684,6 +2684,28 @@ impl App {
         let Some((space, window)) = self.touch_space() else { return };
         let screen = (touch.location.x as f32, touch.location.y as f32);
         let ip = (screen.0 * space.0 / window.0, screen.1 * space.1 / window.1);
+        // Катсцена: короткое касание — следующая реплика, долгое (≥0,7 с) — пропуск всей катсцены.
+        let cinematic = self.state.as_ref().is_some_and(|s| s.drive.as_ref().is_some_and(|d| d.cinematic_mode()));
+        if cinematic {
+            match touch.phase {
+                TouchPhase::Started if self.touch.ui_touch.is_none() => {
+                    self.touch.ui_touch = Some(touch.id);
+                    self.touch.cine_down = Some(Instant::now());
+                }
+                TouchPhase::Ended | TouchPhase::Cancelled if self.touch.ui_touch == Some(touch.id) => {
+                    self.touch.ui_touch = None;
+                    let held = self.touch.cine_down.take().map_or(0.0, |t| t.elapsed().as_secs_f32());
+                    let impulse = if held >= 0.7 { "IM_CINEMATIC_SKIP" } else { "IM_CINEMATIC_SKIP_MSG" };
+                    let mode = self.game_mode();
+                    self.imp.set_impulse(impulse, true, mode);
+                    self.dispatch_impulses();
+                    self.imp.set_impulse(impulse, false, mode);
+                    self.dispatch_impulses();
+                }
+                _ => {}
+            }
+            return;
+        }
         let ui_mode = self.menu_open() || self.modal_running() || self.talking()
             || self.state.as_ref().is_some_and(|s| s.drive.is_none() || s.free);
         match touch.phase {
@@ -2808,7 +2830,13 @@ impl App {
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
             WindowEvent::KeyboardInput { event, .. } => {
-                if let PhysicalKey::Code(code) = event.physical_key {
+                // Кнопка «Назад» на Android (winit отдаёт её именованной клавишей) работает как Escape.
+                let code = match event.physical_key {
+                    PhysicalKey::Code(code) => Some(code),
+                    _ if matches!(event.logical_key, Key::Named(NamedKey::BrowserBack)) => Some(KeyCode::Escape),
+                    _ => None,
+                };
+                if let Some(code) = code {
                     let pressed = event.state == ElementState::Pressed;
                     // Клавиша консоли (`KEY_GRAVE`, `Application::HandleEvent`): открытую закрывает, закрытую открывает,
                     // если игра запущена с `-console`; игре она не идёт.
