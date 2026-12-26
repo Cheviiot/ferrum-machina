@@ -2281,7 +2281,13 @@ impl App {
         }
         if on {
             use winit::window::CursorGrabMode;
+            // На Windows сначала Confined (Locked там не нужен); на Linux/Unix — сначала Locked: на Wayland
+            // именно захват с относительным указателем даёт `DeviceEvent::MouseMotion` для обзора камеры,
+            // а Confined лишь не выпускает курсор из окна. На X11 Locked не поддерживается — откат к Confined.
+            #[cfg(windows)]
             let grabbed = state.window.set_cursor_grab(CursorGrabMode::Confined).or_else(|_| state.window.set_cursor_grab(CursorGrabMode::Locked));
+            #[cfg(not(windows))]
+            let grabbed = state.window.set_cursor_grab(CursorGrabMode::Locked).or_else(|_| state.window.set_cursor_grab(CursorGrabMode::Confined));
             if grabbed.is_err() {
                 return;
             }
