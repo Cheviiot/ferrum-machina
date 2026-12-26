@@ -25,7 +25,8 @@
 | Скрипты | `mlua 0.10` (Lua 5.1, vendored C) | да | да | да | да (NDK clang) |
 | Звук | `cpal 0.15` (ALSA / WASAPI / CoreAudio / AAudio через `oboe`) + `lewton` (Vorbis) | ALSA | WASAPI | CoreAudio | AAudio/Oboe |
 | Шрифты | `fontdb` (системные шрифты) + `ab_glyph`; на Linux сначала `fc-match` | да | да | да | `/system/fonts` (Roboto/Noto) + алиасы |
-| Буфер обмена | `arboard 3` (десктоп) | X11/XWayland | Win32 | AppKit | заглушка (план: JNI `ClipboardManager`) |
+| Ввод | `winit` клавиатура/мышь; на Android/тачскринах — `src/touch.rs` (касание → мышь в меню; стик и кнопки в езде) | да | да | да | да (тач) |
+| Буфер обмена | `arboard 3` (десктоп), JNI `ClipboardManager` (Android) | X11/XWayland | Win32 | AppKit | JNI `ClipboardManager` |
 | Шейдеры данных игры (DX9) | MojoShader (C, `cc` везде) + `naga`; `.fx` — `libvkd3d-shader` через `dlopen` | `.so.1` | `vkd3d-shader.dll` | `.dylib` | `libvkd3d-shader.so` в APK (опц.) |
 | Блум | свой `ps_1_1`-ассемблер + MojoShader/Naga | да | да | да | да |
 | Видео (WMV) | `ffmpeg` CLI на десктопе (`EXM_FFMPEG`) | да | да | да | пока пропускается (план: libav/FFmpeg .so) |
@@ -41,17 +42,18 @@ Android NDK r27+ (clang для C-зависимостей: Lua, Oboe, MojoShader
 ```sh
 rustup target add aarch64-linux-android
 export ANDROID_NDK_HOME=$HOME/Project/Games/android-ndk/android-ndk-r27c   # или $HOME/Android/Sdk/ndk/...
-TOOL=$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin
-export CC_aarch64_linux_android=$TOOL/aarch64-linux-android26-clang
-export CXX_aarch64_linux_android=$TOOL/aarch64-linux-android26-clang++
-export AR_aarch64_linux_android=$TOOL/llvm-ar
-export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=$TOOL/aarch64-linux-android26-clang
-cargo build --lib --target aarch64-linux-android --target-dir target/android
-# → target/android/aarch64-linux-android/debug/libferrum_machina.so (ELF 64-bit ARM aarch64)
+tools/android/build-lib.sh fast            # cargo build --lib + копия в android/app/src/main/jniLibs/arm64-v8a/
+# → target/android/aarch64-linux-android/fast/libferrum_machina.so (ELF 64-bit ARM aarch64)
+
+# Debug APK (нужны JDK 17 и Android SDK с build-tools 34; Gradle 8.9):
+gradle -p android assembleDebug
+# → android/app/build/outputs/apk/debug/app-debug.apk
 ```
 
-То же через `cargo-ndk`: `cargo ndk -t arm64-v8a -p 26 build --lib --profile fast`. **Проверено:** сборка
-`libferrum_machina.so` (debug, NDK r27c) проходит; .so не проверялся на устройстве/эмуляторе, APK ещё не собирается.
+Скрипт `tools/android/build-lib.sh [fast|debug|release] [arm64-v8a|x86_64]` сам выставляет переменные NDK
+(`CC_*_linux_android`, `AR_*`, линкер) и `build.rs` добавляет `-Wl,-z,max-page-size=16384` (Android 15+, страницы 16 КБ).
+**Проверено:** сборка `libferrum_machina.so` (debug и fast, NDK r27c) проходит; .so на устройстве/эмуляторе ещё
+не запускалось; APK собирается в CI (`android arm64` → `gradle assembleDebug`, артефакт `ferrum-machina-android-debug`).
 
 Структура APK (план, Gradle-проект в `android/`):
 
@@ -72,21 +74,25 @@ cargo build --lib --target aarch64-linux-android --target-dir target/android
   `internal_data_path()/game`, `internal_data_path()`, плюс `EXM_GAME` на всех ОС;
 - шрифты: `fontdb` сканирует `/system/fonts`, `/product/fonts`, алиасы Roboto/Noto/Droid;
 - звук: `cpal` на Android собирается с Oboe/AAudio (нужен NDK при сборке);
-- буфер обмена: на Android временная заглушка (arboard не поддерживает Android).
+- ввод (`src/touch.rs`): касание в меню/окнах работает как мышь; в езде — экранный стик
+  (вверх — газ `IM_CAR_ACC`, вниз — тормоз `IM_CAR_BREAK`, влево/вправо — руль) и кнопки
+  ОГОНЬ/ГУДОК/РУЧНИК/КАМЕРА/КУЗОВ/КАРТА/МЕНЮ через штатные импульсы; рисуются спрайтами интерфейса;
+- жизненный цикл: при `suspended` игра сохраняется в автосейв `auto_00000000`, окно/поверхность
+  отпускаются; при `resumed` создаётся новое окно и загружается этот автосейв;
+- буфер обмена: JNI `ClipboardManager` (`getSystemService("clipboard")`) через `ndk_context`;
+- Gradle-проект `android/` (NativeActivity, `org.ferrummachina.game`, minSdk 26, targetSdk 34, иконки,
+  тема без ActionBar), скрипт `tools/android/build-lib.sh`, CI-джоба `android arm64` собирает debug APK.
 
 Осталось для полноценного Android-релиза:
 
-- [ ] touch-ввод: преобразование касаний в мышь + экранные органы управления (виртуальный стик,
-      газ/тормоз/руль, кнопки огня/гудка/карты) — без этого игра управляется только с внешней
-      клавиатуры/мыши/геймпада;
-- [ ] жизненный цикл: `resumed`/`suspended`/`destroyed` — пересоздание поверхности wgpu и
-      восстановление состояния при сворачивании;
-- [ ] видео: заменить `ffmpeg` CLI на библиотеку (FFmpeg `.so` или MediaCodec; WMV MediaCodec
-      обычно не умеет, поэтому скорее FFmpeg);
-- [ ] буфер обмена через JNI `ClipboardManager` (и, при желании, системная клавиатура IME);
-- [ ] Gradle-проект, иконка, splash, подпись, сборка APK/AAB в CI;
-- [ ] проверить `mimalloc` под NDK и производительность на Mali/Adreno;
-- [ ] хранилище: импорт данных игры через SAF/архив.
+- [ ] проверить на устройстве/эмуляторе: запуск APK, касания, автосейв при сворачивании, звук, буфер обмена;
+- [ ] видео: заменить `ffmpeg` CLI на библиотеку (FFmpeg `.so`; WMV MediaCodec обычно не умеет);
+- [ ] системная клавиатура IME для текстовых полей (имя профиля) — сейчас работает только экранная
+      с экранными подсказками/внешней клавиатурой;
+- [ ] `x86_64` ABI для эмулятора (скрипт поддерживает, в Gradle/CI пока только arm64-v8a);
+- [ ] release-подпись и AAB, splash screen Android 12+;
+- [ ] проверить `mimalloc`/производительность на Mali/Adreno;
+- [ ] хранилище: импорт данных игры через SAF/архив (сейчас копирование в `Android/data/<pkg>/files/game`).
 
 ## Десктопная упаковка (план)
 
@@ -96,6 +102,7 @@ cargo build --lib --target aarch64-linux-android --target-dir target/android
   notarization; `ffmpeg` через Homebrew или в бандле.
 - **Linux**: бинарник + `.desktop` + иконка; пакеты `.deb`/`.rpm`/AppImage (`cargo-packager`);
   зависимости: Vulkan, ALSA, X11/Wayland, fontconfig, шрифты, `ffmpeg`, опционально `libvkd3d1`.
-- **CI** (`.github/workflows/ci.yml`): Ubuntu — обязательный; macOS, Windows и Android (`android arm64`,
-  `cargo build --lib --target aarch64-linux-android`) — пока experimental (`continue-on-error`); после стабилизации
-  сделать обязательными. Правила/статусы — `CLAUDE.md` и `CROSSPLATFORM.md`, задачи — `TASKS.md`.
+- **CI** (`.github/workflows/ci.yml`): все четыре джобы обязательные — `ubuntu-latest`, `macos-latest`,
+  `windows-latest` (сборка `fast` + тесты) и `android arm64` (сборка `libferrum_machina.so` + debug APK
+  `gradle assembleDebug`, артефакт `ferrum-machina-android-debug`). Правила/статусы — `CLAUDE.md` и
+  `CROSSPLATFORM.md`, задачи — `TASKS.md`.

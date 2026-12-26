@@ -84,6 +84,7 @@ mod vehicle;
 mod skins;
 mod traces;
 mod console;
+mod touch;
 mod sound;
 mod music;
 mod audio;
@@ -125,7 +126,7 @@ use std::sync::Arc;
 const MAX_STEPS_PER_FRAME: f32 = 4.0;
 use std::time::Instant;
 use winit::application::ApplicationHandler;
-use winit::event::{DeviceEvent, ElementState, MouseButton, MouseScrollDelta, WindowEvent};
+use winit::event::{DeviceEvent, ElementState, MouseButton, MouseScrollDelta, TouchPhase, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{Window, WindowId};
@@ -522,7 +523,7 @@ pub fn run() -> Result<()> {
         out.meta("режим", "окно");
     }
     let perf_log = perf::Log::new(&game.root);
-    let mut app = App { pacing: frame_pacer::FramePacer::default(), frame_trace, perf_log, inventory_was_open: false, args, game, level, settings: Some(settings), menu: None, death_shown: false, buttons: [false; 3], frame_dt: 0.0, state: None, keys: HashSet::new(), cursor: (0.0, 0.0), ui_tick: Instant::now(), release: false, imp: input::Impulses::new(&bindings), mouse_delta: (0.0, 0.0), bindings, looking: false, captured: false, ui_mouse: false, fire: false, speed: 80.0, last: Instant::now(), meter: (0, 0.0, 0.0, Instant::now()), worst_frame: 0.0, parts: [0.0; 4], draw_diag: ([0.0; render::RENDER_PARTS], 0), surface_diag: [0.0; 3], diag: (Instant::now(), [0.0; drive::PROF_PARTS], [0.0; drive::SYNC_PARTS]), audio: None, focused: true, started: Instant::now(), post_watch: PostWatch::default(), video: None, console, discard_input: false, was_cinematic: false };
+    let mut app = App { pacing: frame_pacer::FramePacer::default(), frame_trace, perf_log, inventory_was_open: false, args, game, level, settings: Some(settings), menu: None, death_shown: false, buttons: [false; 3], frame_dt: 0.0, state: None, keys: HashSet::new(), cursor: (0.0, 0.0), ui_tick: Instant::now(), release: false, imp: input::Impulses::new(&bindings), mouse_delta: (0.0, 0.0), touch: touch::Touch::new(), resume_save: None, bindings, looking: false, captured: false, ui_mouse: false, fire: false, speed: 80.0, last: Instant::now(), meter: (0, 0.0, 0.0, Instant::now()), worst_frame: 0.0, parts: [0.0; 4], draw_diag: ([0.0; render::RENDER_PARTS], 0), surface_diag: [0.0; 3], diag: (Instant::now(), [0.0; drive::PROF_PARTS], [0.0; drive::SYNC_PARTS]), audio: None, focused: true, started: Instant::now(), post_watch: PostWatch::default(), video: None, console, discard_input: false, was_cinematic: false };
     event_loop.run_app(&mut app)?;
     Ok(())
 }
@@ -1617,6 +1618,10 @@ struct App {
     imp: input::Impulses,
     /// Сдвиг мыши, ждущий импульса `IM_GAME_MS_MOVE` (`OnGameMouse`).
     mouse_delta: (f32, f32),
+    /// Сенсорное управление (Android/тачскрины): меню — как мышь, езда — стик и экранные кнопки.
+    touch: touch::Touch,
+    /// Android: автосейв, сделанный при уходе в фон, — загрузить после возврата в приложение.
+    resume_save: Option<PathBuf>,
     looking: bool,
     fire: bool,
     /// Катсцена шла на прошлом кадре: её начало отпускает импульсы (`CinematicInit`).
@@ -1861,6 +1866,7 @@ impl App {
     /// Всё нажатое отпускается молча и забывается (`ResetAllImpulses(true)`): модальное окно, потеря фокуса.
     fn release_input(&mut self) {
         self.imp.reset_all(true);
+        self.touch.cancel_controls();
         self.keys.clear();
         self.fire = false;
         self.buttons = [false; 3];
@@ -2581,10 +2587,43 @@ impl ApplicationHandler for App {
         quit_now(self.state.as_ref().map(|s| &*s.window));
     }
 
+    /// Android: приложение уходит в фон — сохраняем игру в автосейв и отпускаем окно/поверхность wgpu.
+    /// На десктопе winit этот вызов не делает (сворачивание окна его не запускает).
+    fn suspended(&mut self, _event_loop: &ActiveEventLoop) {
+        #[cfg(target_os = "android")]
+        {
+            if let Some(state) = self.state.as_mut() {
+                let profile = self.menu.as_ref().and_then(|m| m.profile.clone());
+                if let (Some(drive), Some(profile)) = (state.drive.as_ref(), profile) {
+                    let folder = save::slot_folder(&self.game.root, &profile, "auto_", 1);
+                    slot_save(&self.game, &self.game.root, Some(&profile), drive, &mut state.renderer, &state.camera, Some("Ferrum Machina"));
+                    let dir = save::own_dir(&self.game.root, &profile).join(&folder);
+                    if dir.join("maps").join("currentmap.xml").is_file() {
+                        self.resume_save = Some(dir);
+                    }
+                }
+            }
+            self.video = None;
+            self.release_input();
+            self.state = None;
+            self.audio = None;
+        }
+    }
+
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.state.is_none() {
+            let resuming = self.resume_save.is_some();
+            // После возврата из фона сразу продолжаем игру с автосейва, а не открываем главное меню.
+            if resuming {
+                self.args.menu = false;
+            }
             match self.init(event_loop) {
-                Ok(boot) => self.boot_world(boot),
+                Ok(boot) => {
+                    self.boot_world(boot);
+                    if let (Some(dir), Some(state)) = (self.resume_save.take(), self.state.as_mut()) {
+                        state.load_save = Some(dir);
+                    }
+                }
                 Err(e) => {
                     eprintln!("запуск окна: {e:#}");
                     event_loop.exit();
@@ -2636,6 +2675,102 @@ impl App {
         self.menu.as_ref().and_then(|m| m.settings.graphics.frame_cap(self.focused))
     }
 
+    /// Обработать касание: в меню/окнах — как мышь, в езде — стик и экранные кнопки.
+    fn handle_touch(&mut self, touch: winit::event::Touch) {
+        self.touch.used = true;
+        let Some((space, window)) = self.touch_space() else { return };
+        let screen = (touch.location.x as f32, touch.location.y as f32);
+        let ip = (screen.0 * space.0 / window.0, screen.1 * space.1 / window.1);
+        let ui_mode = self.menu_open() || self.modal_running() || self.talking()
+            || self.state.as_ref().is_some_and(|s| s.drive.is_none() || s.free);
+        match touch.phase {
+            TouchPhase::Started => {
+                if ui_mode {
+                    if self.touch.ui_touch.is_none() {
+                        self.touch.ui_touch = Some(touch.id);
+                        self.cursor = screen;
+                        if !self.menu_mouse("move", 0.0) {
+                            self.inventory_mouse("move", 0.0);
+                        }
+                        if self.menu_open() {
+                            self.menu_mouse("down", 0.0);
+                        } else {
+                            self.inventory_mouse("down", 0.0);
+                        }
+                    }
+                    return;
+                }
+                let layout = touch::Layout::new(space.0, space.1);
+                if self.touch.stick_id.is_none() && layout.stick_hit(ip) {
+                    self.touch.stick_id = Some(touch.id);
+                    self.touch.stick_origin = ip;
+                    self.touch.stick_vec = (0.0, 0.0);
+                    self.touch_apply();
+                    return;
+                }
+                if let Some(button) = layout.button_at(ip) {
+                    if self.touch.buttons.iter().all(|&(id, _)| id != touch.id) {
+                        self.touch.buttons.push((touch.id, button));
+                    }
+                    if button.held() {
+                        self.touch_apply();
+                    } else if let Some(impulse) = touch::Touch::tap_impulse(button) {
+                        let mode = self.game_mode();
+                        self.imp.set_impulse(impulse, true, mode);
+                        self.dispatch_impulses();
+                        self.imp.set_impulse(impulse, false, mode);
+                        self.dispatch_impulses();
+                    }
+                }
+            }
+            TouchPhase::Moved => {
+                if self.touch.ui_touch == Some(touch.id) {
+                    self.cursor = screen;
+                    if !self.menu_mouse("move", 0.0) {
+                        self.inventory_mouse("move", 0.0);
+                    }
+                } else if self.touch.stick_id == Some(touch.id) {
+                    let layout = touch::Layout::new(space.0, space.1);
+                    self.touch.update_stick(ip, layout.stick_radius * 1.15);
+                    self.touch_apply();
+                }
+            }
+            TouchPhase::Ended | TouchPhase::Cancelled => {
+                if self.touch.ui_touch == Some(touch.id) {
+                    self.touch.ui_touch = None;
+                    if self.menu_open() {
+                        self.menu_mouse("up", 0.0);
+                    } else {
+                        self.inventory_mouse("up", 0.0);
+                    }
+                }
+                if self.touch.stick_id == Some(touch.id) {
+                    self.touch.stick_id = None;
+                    self.touch.stick_vec = (0.0, 0.0);
+                    self.touch_apply();
+                }
+                if self.touch.buttons.iter().any(|&(id, _)| id == touch.id) {
+                    self.touch.buttons.retain(|&(id, _)| id != touch.id);
+                    self.touch_apply();
+                }
+            }
+        }
+    }
+
+    /// Размер окна и пространство интерфейса для перевода координат касания.
+    fn touch_space(&self) -> Option<((f32, f32), (f32, f32))> {
+        let state = self.state.as_ref()?;
+        Some((crate::ui::layout::space(), (state.config.width.max(1) as f32, state.config.height.max(1) as f32)))
+    }
+
+    /// Пересчитать удерживаемые касанием импульсы и разобрать их события.
+    fn touch_apply(&mut self) {
+        let mode = self.game_mode();
+        if self.touch.apply(&mut self.imp, mode) {
+            self.dispatch_impulses();
+        }
+    }
+
     fn handle_window_event(&mut self, event_loop: &ActiveEventLoop, event: WindowEvent) {
         // Пока идёт ролик, ввод — только ему: `Esc` при отпускании прерывает его (`EV_KEY_UP` → `M3dVideoPlayer->Stop`).
         if self.video.is_some() {
@@ -2643,6 +2778,7 @@ impl App {
                 WindowEvent::CloseRequested => event_loop.exit(),
                 WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Released && event.physical_key == PhysicalKey::Code(KeyCode::Escape) => self.stop_video(),
                 WindowEvent::KeyboardInput { .. } | WindowEvent::MouseInput { .. } | WindowEvent::MouseWheel { .. } => {}
+                WindowEvent::Touch(t) if t.phase == TouchPhase::Started => self.stop_video(),
                 WindowEvent::RedrawRequested => {
                     let now = Instant::now();
                     let dt = (now - self.last).as_secs_f32().min(0.1);
@@ -2661,7 +2797,7 @@ impl App {
         // после загрузки снимает запрет — Windows отдаёт кадр, только когда очередь ввода разобрана.
         if self.discard_input {
             match &event {
-                WindowEvent::KeyboardInput { .. } | WindowEvent::MouseInput { .. } | WindowEvent::MouseWheel { .. } => return,
+                WindowEvent::KeyboardInput { .. } | WindowEvent::MouseInput { .. } | WindowEvent::MouseWheel { .. } | WindowEvent::Touch(_) => return,
                 WindowEvent::RedrawRequested => self.discard_input = false,
                 _ => {}
             }
@@ -2859,6 +2995,7 @@ impl App {
                     self.speed = (self.speed * 1.25f32.powf(steps)).clamp(5.0, 2000.0);
                 }
             }
+            WindowEvent::Touch(touch) => self.handle_touch(touch),
             WindowEvent::Resized(size) => {
                 if let Some(state) = &mut self.state {
                     if size.width > 0 && size.height > 0 {
@@ -3028,6 +3165,13 @@ impl App {
                         // Катсцена прячет курсор (`CinemaPanel`, `CinemaFadePanel`: `SetCursorShow(false)`), если поверх
                         // неё не открыто окно или меню.
                         let hidden = hidden || state.drive.as_ref().is_some_and(|d| d.cinematic_mode()) && !window_open && !menu_shown;
+                        // Сенсорные органы управления в езде (только когда нет меню/окон/катсцены).
+                        let space = crate::ui::layout::space();
+                        let hud_modal = state.hud.as_ref().is_some_and(|h| h.inventory_open() || h.msgbox_open() || h.help_open() || h.talking());
+                        let cinematic = state.drive.as_ref().is_some_and(|d| d.cinematic_mode());
+                        let touch_visible = self.touch.used && state.drive.is_some() && !state.free
+                            && !hud_modal && !cinematic && !menu_shown && !hidden && !self.console.is_open();
+                        let menu_in_game = self.menu.as_ref().is_some_and(|m| !m.in_game);
                         let menu_ui = self.menu.as_mut().filter(|m| m.open() || !m.in_game).map(|m| &mut m.ui);
                         let ui = match menu_ui {
                             Some(u) => Some(u),
@@ -3037,7 +3181,16 @@ impl App {
                             if !self.captured {
                                 ui.tick_tooltip(mouse, dt_ms);
                             }
-                            ui.overlay((!self.captured && !hidden).then_some(mouse), w, &mut state.renderer.ui.sprites);
+                            // На Android курсор-спрайт не рисуем (касание само указывает точку); на тачскринах
+                            // десктопа он прячется, пока показаны экранные органы управления.
+                            let show_cursor = !self.captured && !hidden && !cfg!(target_os = "android") && !touch_visible;
+                            ui.overlay(show_cursor.then_some(mouse), w, &mut state.renderer.ui.sprites);
+                            if touch_visible {
+                                self.touch.draw(&mut state.renderer.ui.sprites, space);
+                            } else if self.touch.controls_active() {
+                                let mode = if menu_in_game { 2 } else { usize::from(cinematic) };
+                                let _ = self.touch.cancel_into(&mut self.imp, mode);
+                            }
                             let views = ui.model_views(&state.renderer.ui.sprites);
                             state.renderer.set_model_views(&self.game, views);
                         }

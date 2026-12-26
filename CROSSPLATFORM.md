@@ -21,7 +21,12 @@
   Sans/Helvetica, Lucida Console → DejaVu Sans Mono/Menlo, Roboto/Noto/Droid Sans, Impact, Comic Sans,
   Times New Roman и т. п. GDI-растеризация удалена.
 - **Буфер обмена консоли** (`src/console.rs`) — `arboard` на десктопных ОС (X11/XWayland, Win32, macOS);
-  Win32 Clipboard API удалён. На Android — временная заглушка (arboard не поддерживает Android; план — JNI).
+  Win32 Clipboard API удалён. На Android — JNI `ClipboardManager` через `ndk_context`.
+- **Сенсорное управление** (`src/touch.rs`) — на Android/тачскринах: касания в меню/окнах работают как мышь;
+  в езде рисуются экранный стик (газ/тормоз/руль) и кнопки ОГОНЬ/ГУДОК/РУЧНИК/КАМЕРА/КУЗОВ/КАРТА/МЕНЮ,
+  которые ставят штатные импульсы (`Impulses::set_impulse`). На десктопе модуль активен только после касания.
+- **Жизненный цикл Android** (`src/lib.rs`): `suspended` — автосейв в `auto_00000000`, сброс ввода, окно/поверхность
+  и звук отпускаются; `resumed` — новое окно wgpu и загрузка автосейва.
 - **Шейдеры из данных игры (формат DX9)** (`src/render/dx9.rs`) — это формат шейдеров игры и модов
   (`.fx`, `.asm`), а не Windows API: DirectX нигде не вызывается. MojoShader (C) собирается на всех ОС
   и переводит DX9-байткод в SPIR-V, Naga — в WGSL; рендер идёт через Vulkan/Metal/wgpu.
@@ -94,22 +99,24 @@ cargo test  --profile fast --target-dir target/agent -- --test-threads=1
   (ffmpeg-кадр 850×638), сохранение/загрузка — работают.
 - Блум загружен игровым шейдером: `блум: …/post_composite_ps20.asm` (собственный ps_1_1-ассемблер).
 - Шрифт: `Arial` → Liberation Sans, `Lucida Console` → моноширинный fallback; консоль рисуется.
-- **Android (сборка cdylib):** `cargo build --lib --target aarch64-linux-android` с Android NDK r27c
-  (переменные `CC_aarch64_linux_android` и т. п.) проходит — собран `libferrum_machina.so` (ELF 64-bit ARM
-  aarch64); `android_main`, поиск данных, шрифты и звук (Oboe через `cpal`) собраны. Запуск на устройстве/эмуляторе
-  и APK ещё впереди; в CI добавлена experimental-джоба `android arm64`.
-- **CI:** первый прогон Ubuntu прошёл (сборка + 199 тестов); Windows упал на старом импорте FXC
-  (`ID3DBlob`), после чего FXC/crate `windows` удалены; macOS в очереди. Актуальный прогон — после пуша.
+- **Android (сборка cdylib + APK):** `tools/android/build-lib.sh fast` с NDK r27c собирает `libferrum_machina.so`
+  (ELF 64-bit ARM aarch64, выравнивание страниц 16 КБ); `android/` — Gradle-проект NativeActivity, в CI собирается
+  debug APK. На устройстве/эмуляторе ещё не запускалось.
+- **CI (прогон 51928786608):** все четыре джобы прошли — `ubuntu-latest`, `macos-latest`, `windows-latest`
+  (сборка `fast` + 199 тестов) и `android arm64` (сборка cdylib). После добавления APK-шага и новых Android-модулей
+  джобы стали обязательными (`continue-on-error` убран), ожидается очередной прогон.
 
-Ещё не проверено вживую: окно/ввод/захват мыши на Linux (Wayland/X11), звук через устройство, живые
-Windows/macOS-сборки, Android на устройстве/эмуляторе.
+Ещё не проверено вживую: окно/ввод/захват мыши и звук на Linux (Wayland/X11), живые окна Windows/macOS,
+Android на устройстве/эмуляторе (запуск APK, касания, автосейв, буфер обмена).
 
 ## План дальнейшей доработки
 
 - [x] Ubuntu CI (сборка + 199 тестов) — зелёный; [ ] прогон macOS/Windows/Android до зелёного и добавление
       Android-джобы в `.github/workflows/ci.yml`.
 - [x] Каркас Android: `lib`+`bin`, `android_main`, поиск данных, шрифты `/system/fonts`, сборка `libferrum_machina.so`
-      с NDK r27c; [ ] touch-ввод и экранные органы управления, жизненный цикл, видео, буфер обмена JNI, Gradle/APK (`STACK.md`).
+      с NDK r27c; [x] touch-ввод и экранные органы управления (`src/touch.rs`), жизненный цикл с автосейвом,
+      буфер обмена JNI, Gradle-проект и debug APK в CI; [ ] проверка на устройстве/эмуляторе, видео Android,
+      IME, x86_64, release-подпись/AAB (`STACK.md`).
 - [x] Убрать `windows` crate и `d3dcompiler_47.dll`: `.fx` на всех ОС идёт через `libvkd3d-shader`.
 - [ ] Поддержка `.fx` в полном объёме: vkd3d-shader 1.11 не тянет `sampler_state` и
       `uniform initializer` — нужна версия 2.x или вендоринг; тесты на реальных `.fx` модов.

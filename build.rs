@@ -2,7 +2,13 @@ use std::{env, path::PathBuf, process::Command};
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
-    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
+    let target_os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
+    if target_os == "android" {
+        // Android 15+ (16 КБ страницы памяти): выравнивание сегментов нативной библиотеки.
+        println!("cargo:rustc-link-arg=-Wl,-z,max-page-size=16384");
+        return;
+    }
+    if target_os != "windows" {
         return;
     }
 

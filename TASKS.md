@@ -15,16 +15,17 @@
 
 | № | ! | Задача | Статус | Владелец | Итог / что нужно |
 |---|---|---|---|---|---|
+| 613 | | Android: жизненный цикл (автосейв при уходе в фон и загрузка при возврате) и буфер обмена JNI | проверить в игре | opencode | `suspended` сохраняет игру в `auto_00000000` и отпускает окно/звук; `resumed` пересоздаёт окно и грузит автосейв; `ClipboardManager` через `ndk_context`. Собрано под NDK; на устройстве не проверено |
 | 612 | | Полная проверка форка с Community Remaster и модами (SDP, Absque Nota, Booster Mod и др.) | свободна | — | Нужны данные ComRem/модов; сейчас проверено на копии оригинальной HTA (Steam) |
 | 611 | | Живой запуск, ввод, звук на Windows и macOS | свободна | — | CI собирает и тестирует; живое окно/звук не проверены |
 | 610 | | Десктопная упаковка: Windows installer/zip, macOS .app/.dmg, Linux deb/rpm/AppImage | свободна | — | План — `STACK.md`; `cargo-packager` и иконки/desktop-файлы |
-| 609 | | Android: Gradle-проект, APK/AAB, иконка, импорт данных игры (SAF/zip) | свободна | — | Каркас cdylib готов; см. `STACK.md` |
+| 609 | | Android: Gradle-проект, debug APK в CI, release-подпись/AAB, импорт данных игры (SAF/zip) | в работе | opencode | `android/` (NativeActivity, `org.ferrummachina.game`, minSdk 26, targetSdk 34, иконки), `tools/android/build-lib.sh`, CI-джоба собирает `app-debug.apk`; release/SAF — потом |
 | 608 | | Полная поддержка `.fx` модов: `libvkd3d-shader` 2.x/вендоринг или свой компилятор | свободна | — | 1.11 не тянет `sampler_state`/`uniform initializer`; без библиотеки — встроенный материал |
 | 607 | | Android: видео WMV через библиотеку (FFmpeg `.so`/libav) вместо `ffmpeg` CLI | свободна | — | На десктопе работает `ffmpeg` CLI; на Android ролики пока пропускаются |
-| 606 | | Android: touch-ввод (касание → мышь) и экранные органы управления | свободна | — | Нужны виртуальный стик, газ/тормоз/руль, кнопки огня/гудка/карты |
+| 606 | | Android: touch-ввод (касание → мышь) и экранные органы управления | проверить в игре | opencode | `src/touch.rs`: в меню касание — мышь; в езде стик (газ/тормоз/руль) и кнопки ОГОНЬ/ГУДОК/РУЧНИК/КАМЕРА/КУЗОВ/КАРТА/МЕНЮ через штатные импульсы; 201 тест; на устройстве не проверено |
 | 605 | | Проверить на Linux живое окно (Wayland/X11), захват мыши и звук | ждёт данных | — | Нужен запуск пользователем на GNOME Wayland: `./target/agent/fast/ferrum-machina --game /home/cheviiot/Project/Games/hta-test` |
-| 604 | | CI на все ОС: Ubuntu (обяз.), macOS, Windows, Android | в работе | opencode | Ubuntu прошёл (199 тестов); Windows-ошибка `ID3DBlob` устранена удалением FXC; добавлена experimental-джоба `android arm64`; macOS/Windows/Android — ожидают прогона |
-| 603 | | Android-каркас: lib+bin, `android_main`, поиск данных, шрифты `/system/fonts`, NDK | готово | opencode | `cargo build --lib --target aarch64-linux-android` с NDK r27c собрал `libferrum_machina.so` (ELF ARM aarch64); на устройстве ещё не запускался; touch/цикл/видео/Gradle — задачи 606/607/609 |
+| 604 | | CI на все ОС: Ubuntu, macOS, Windows, Android | в работе | opencode | Прогон 51928786608: все 4 джобы зелёные (199 тестов, сборка cdylib); джобы сделаны обязательными, добавлена сборка debug APK — ждём прогон |
+| 603 | | Android-каркас: lib+bin, `android_main`, поиск данных, шрифты `/system/fonts`, NDK | готово | opencode | `tools/android/build-lib.sh` собирает `libferrum_machina.so` (ELF ARM aarch64, NDK r27c); на устройстве ещё не запускался |
 | 602 | | Бренд Ferrum Machina: имя, `ferrum-machina`, строки/иконка, репозиторий и ветка `main` | готово | opencode | Коммиты `1355bbc`..`b3160c1`, `f19c5de`; репозиторий `Cheviiot/ferrum-machina` |
 | 601 | | Кроссплатформенное ядро: ffmpeg-видео, fontdb/ab_glyph, arboard, `ci::resolve`, DX9-формат через MojoShader/Naga + `libvkd3d-shader`, ps_1_1-блум, sans Windows bindings | проверить в игре | opencode | 199 тестов; Linux headless: r1m1 `--shot`/`--drive`, меню, `--video`, save/load, прибой, блум. Живое окно/звук — нет. Коммиты `064babc`..`b3160c1` |
 

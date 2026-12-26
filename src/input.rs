@@ -835,6 +835,14 @@ impl Impulses {
         s
     }
 
+    /// Виртуальная кнопка/ось (сенсорное управление): состояние импульса по имени, как от клавиши, с событием.
+    /// В отличие от `raise_once` состояние держится до явного отпускания (`down = false`).
+    pub fn set_impulse(&mut self, name: &str, down: bool, mode: usize) {
+        if let Some(id) = impulse_id(name) {
+            self.set(id, down, mode, 0.0);
+        }
+    }
+
     /// `RaiseOneTimeImpulse`: нажать до следующего чтения (`--press` прогона).
     pub fn raise_once(&mut self, name: &str, mode: usize) {
         let Some(id) = impulse_id(name) else { return };

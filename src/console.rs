@@ -588,13 +588,59 @@ pub(crate) fn get_clipboard() -> Option<String> {
     clipboard::with(|c| c.get_text().ok()).flatten()
 }
 
-// На Android буфер обмена пока недоступен (arboard не поддерживает Android; нужен JNI ClipboardManager).
+// Android: буфер обмена через JNI (`android.content.ClipboardManager`); контекст даёт `ndk_context`,
+// который заполняет `android-activity` (winit) при старте.
 #[cfg(target_os = "android")]
-fn set_clipboard(_s: &str) {}
+mod android_clipboard {
+    use jni::objects::{JObject, JString, JValue};
+    use jni::JavaVM;
+
+    fn with_env<R>(f: impl FnOnce(&mut jni::JNIEnv<'_>, &JObject<'_>) -> Option<R>) -> Option<R> {
+        let context = ndk_context::android_context();
+        let vm = unsafe { JavaVM::from_raw(context.vm().cast()) }.ok()?;
+        let mut env = vm.attach_current_thread().ok()?;
+        let activity = unsafe { JObject::from_raw(context.context().cast()) };
+        let service = JObject::from(env.new_string("clipboard").ok()?);
+        let clipboard = env
+            .call_method(&activity, "getSystemService", "(Ljava/lang/String;)Ljava/lang/Object;", &[JValue::Object(&service)])
+            .ok()?
+            .l()
+            .ok()?;
+        if clipboard.is_null() {
+            return None;
+        }
+        f(&mut env, &clipboard)
+    }
+
+    pub(super) fn set(s: &str) {
+        with_env(|env, clipboard| {
+            let text = env.new_string(s).ok()?;
+            let _ = env.call_method(clipboard, "setText", "(Ljava/lang/CharSequence;)Z", &[JValue::Object(&JObject::from(text))]).ok()?;
+            Some(())
+        });
+    }
+
+    pub(super) fn get() -> Option<String> {
+        with_env(|env, clipboard| {
+            let text = env.call_method(clipboard, "getText", "()Ljava/lang/CharSequence;", &[]).ok()?.l().ok()?;
+            if text.is_null() {
+                return None;
+            }
+            let string = env.call_method(&text, "toString", "()Ljava/lang/String;", &[]).ok()?.l().ok()?;
+            let string = JString::from(string);
+            env.get_string(&string).ok().map(Into::into)
+        })
+    }
+}
+
+#[cfg(target_os = "android")]
+fn set_clipboard(s: &str) {
+    android_clipboard::set(s);
+}
 
 #[cfg(target_os = "android")]
 pub(crate) fn get_clipboard() -> Option<String> {
-    None
+    android_clipboard::get()
 }
 
 #[cfg(test)]
