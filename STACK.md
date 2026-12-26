@@ -66,9 +66,21 @@ gradle -p android assembleDebug
 - Меню игры: подпись «Выйти из игры» (замена «Выйти в Windows»).
 - Сворачивание (HOME): автосейв `auto_00000000` во внутренний каталог; возврат в приложение: окно/мир
   пересоздаются и автосейв загружается (продолжение с того же места).
+- **Community Remaster 1.14.1** (ComRem, `CommunityRemaster-1.14.1-250112a.zip` с GitHub
+  `DeusExMachinaTeam/EM-CommunityPatch`): данные игры собраны скриптом `tools/comrem/apply.py` (копия
+  оригинала 1.02 + `patch/`, `remaster/data/`, опции `hd_gun_models`/`hd_vehicle_models`/`ost_remaster` +
+  правки ComMod для HD-интерфейса: пути `dialogs_16_9`/`ico_hd`/`frames_hd`/`levelinfo_hd` в `config.cfg`,
+  `g_impostorThreshold=1000`, `r_width/r_height=1920x1080`, `globalproperties.xml` 18×300/70/422×422/0.2,
+  шрифты схемы `uischema2.xml` Arial 16/14 вместо SM_Tahoma 12/10). Бинарные патчи `hta.exe` (гравитация
+  -19,62, friendly fire, лимит скинов) движку не нужны — механики уже по ComRem. На эмуляторе проверены:
+  HD-главное меню 1920×1080, «Новая игра», вступление, HUD 16:9, `r1m1` (динамические квесты, караваны),
+  КУЗОВ (HD-снаряжение), КАРТА (HD-карта), игровое меню («Выйти из игры»), стик, кнопки, обзор камеры.
+  Заливка данных в OBB: `tools/android/push-data.sh <папка игры> <serial>` (потоковый tar), затем
+  `adb shell pm clear org.ferrummachina.game` для повторного переноса OBB → `files/game`.
 - Рендер: Vulkan (RADV Phoenix через ARM-трансляцию), ~30 мс/кадр на эмуляторе; блум и прибой загружаются.
 - Не проверено на Android: звук на слух, буфер обмена JNI, видео (на Android нет `ffmpeg` CLI — ролики
-  пропускаются, задача 607), реальное устройство (Mali/Adreno).
+  пропускаются, задача 607), реальное устройство (Mali/Adreno), моды (SDP, Absque Nota, Booster Mod и др.,
+  задача 612 — нужны их данные).
 
 Структура APK (план, Gradle-проект в `android/`):
 
@@ -76,8 +88,9 @@ gradle -p android assembleDebug
 - `AndroidManifest.xml`: `android.app.NativeActivity`, `android:screenOrientation="landscape"`,
   `android:configChanges="orientation|keyboardHidden|screenSize"`, тема без ActionBar;
 - `minSdkVersion 26`, `targetSdkVersion 34+`; пакет, например `org.ferrummachina.game`;
-- данные игры в APK не входят: пользователь кладёт папку `data` (лицензионная копия) в
-  **`Android/obb/org.ferrummachina.game/game/data`** (`adb push`/файловый менеджер) — движок найдёт её сам
+- данные игры в APK не входят: пользователь кладёт папку `data` (лицензионная копия; для ремастера —
+  подготовленную `tools/comrem/apply.py`) в **`Android/obb/org.ferrummachina.game/game/data`**
+  (`tools/android/push-data.sh <папка игры> <serial>` / файловый менеджер) — движок найдёт её сам
   (`obb_path()/game`). OBB доступен приложению только на чтение, поэтому при первом запуске `data`
   автоматически переносится во внутренний `files/game` (туда движок пишет профили, сейвы, настройки);
   прогресс — в logcat (`Ferrum Machina: перенос данных игры…`). Внутренний каталог также можно заполнить

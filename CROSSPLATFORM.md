@@ -116,15 +116,19 @@ cargo test  --profile fast --target-dir target/agent -- --test-threads=1
   собирает **debug APK** (~45 МБ, артефакт `ferrum-machina-android-debug`). Локально Gradle не запускался (нет JDK/SDK);
   на устройстве/эмуляторе APK ещё не проверялся.
 - **CI:** все четыре джобы зелёные на одном прогоне — `ubuntu-latest`, `macos-latest`, `windows-latest`
-  (сборка `fast` + **201 тест**) и `android arm64` (cdylib + Gradle `assembleDebug`, APK в артефакте);
+  (сборка `fast` + **202 теста**) и `android arm64` (cdylib + Gradle `assembleDebug`, APK в артефакте);
   `continue-on-error` снят, джобы обязательные.
 
 - **Android (эмулятор Android 16, API 36, x86_64 + ARM-трансляция, Androidbox):** debug APK из CI установлен
   и запущен; меню, новая игра (`r1m1`), вступление (тап — реплика, удержание — пропуск), HUD, экранный стик
   (газ/тормоз/руль), кнопки КУЗОВ/КАМЕРА/МЕНЮ, кнопка «Назад» = Esc, сворачивание с автосейвом и возврат с
   загрузкой автосейва, подпись «Выйти из игры» — проверены. Данные из `Android/obb/org.ferrummachina.game/game/data`
-  при первом запуске переносятся во внутренний `files/game`. Не проверены: звук на слух, буфер обмена JNI,
-  видео (нет `ffmpeg` CLI), реальное устройство.
+  при первом запуске переносятся во внутренний `files/game`. **Community Remaster 1.14.1** (ComRem): данные
+  собраны `tools/comrem/apply.py` (вариант Remaster + HD-модели/оружие/OST, HD-интерфейс 16:9 1920×1080,
+  шрифты схемы Arial 16/14) и залиты в OBB через `tools/android/push-data.sh`; проверены HD-главное меню,
+  «Новая игра», вступление, HUD 16:9, `r1m1`, HD-КУЗОВ, HD-КАРТА, игровое меню, стик, кнопки и обзор камеры.
+  Не проверены: звук на слух, буфер обмена JNI, видео (нет `ffmpeg` CLI), реальное устройство, моды (SDP,
+  Absque Nota, Booster Mod и др. — нужны их данные).
 
 Ещё не проверено вживую: окно/ввод/захват мыши и звук на Linux (Wayland/X11), живые окна Windows/macOS,
 реальное Android-устройство.
@@ -143,7 +147,9 @@ cargo test  --profile fast --target-dir target/agent -- --test-threads=1
       (Либо собственный кроссплатформенный компилятор `.fx`/HLSL.)
 - [ ] Аудит оставшихся прямых `std::fs::read` в загрузчиках данных — провести через `ci::resolve`.
 - [ ] Живое окно и звук: Wayland, X11, Windows; проверить `Locked`-захват мыши на Wayland.
-- [ ] Проверка с Community Remaster и модами (SDP, Absque Nota, Booster Mod и др.).
+- [x] Community Remaster 1.14.1: интеграция данных (`tools/comrem/apply.py`), проверка на Android-эмуляторе
+      (HD-интерфейс 16:9, модели, карта, снаряжение, стик/камера/кнопки); [ ] моды (SDP, Absque Nota, Booster Mod
+      и др. — нужны данные).
 - [ ] Собственные имена для остальных файлов движка при необходимости (без потери совместимости
       сейвов/профилей).
 - [ ] Кроссплатформенные релизные сборки (Linux tar.gz/AppImage, macOS bundle, Windows zip).
