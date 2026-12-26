@@ -39,16 +39,6 @@ fn asset_texture(name: &str) -> Option<PathBuf> {
     loaded.contains(name).then(|| PathBuf::from(format!("mem:touch/{name}")))
 }
 
-fn textured(sprites: &mut Vec<Sprite>, texture: PathBuf, center: (f32, f32), radius: f32, color: u32) {
-    sprites.push(Sprite {
-        texture: Some(texture),
-        rect: Rect::new(center.0 - radius, center.1 - radius, radius * 2.0, radius * 2.0),
-        uv: [0.0, 0.0, 1.0, 1.0],
-        color,
-        quad: None,
-    });
-}
-
 pub const DISC_TEXTURE: &str = "mem:touch/disc";
 pub const RING_TEXTURE: &str = "mem:touch/ring";
 
@@ -109,34 +99,56 @@ impl Button {
     }
 }
 
-/// Экранные координаты органов управления в пространстве интерфейса (`ui::layout::space()`).
+/// Раскладка экранных органов управления. Считается в виртуальном пространстве с пропорциями экрана
+/// (высота 1080, ширина 1080×aspect): так круги остаются круглыми при любом растяжении интерфейса
+/// (`ui_width`×`ui_height` оригинала 4:3 растягивается на 16:9 экран). Перед отрисовкой координаты
+/// переводятся в пространство интерфейса (`ui::layout::space()`).
 pub struct Layout {
-    pub space: (f32, f32),
+    pub width: f32,
+    pub height: f32,
+    ui_scale: (f32, f32),
     pub stick_center: (f32, f32),
     pub stick_radius: f32,
     pub buttons: Vec<(Button, (f32, f32), f32)>,
 }
 
 impl Layout {
-    pub fn new(w: f32, h: f32) -> Self {
-        let w = w.max(1.0);
-        let h = h.max(1.0);
-        Self {
-            space: (w, h),
-            // Стик слева внизу; справа — огонь, гудок, ручник и камера; сверху справа — служебные кнопки.
-            stick_center: (w * 0.13, h * 0.70),
-            stick_radius: h * 0.085,
-            buttons: vec![
-                (Button::Fire, (w * 0.87, h * 0.72), h * 0.075),
-                (Button::Horn, (w * 0.75, h * 0.79), h * 0.048),
-                (Button::Handbrake, (w * 0.75, h * 0.64), h * 0.048),
-                (Button::Camera, (w * 0.63, h * 0.72), h * 0.048),
-                // Служебные кнопки — столбцом слева под миникартой: справа сверху их перекрывал спидометр HUD.
-                (Button::Inventory, (w * 0.065, h * 0.225), h * 0.040),
-                (Button::Map, (w * 0.065, h * 0.315), h * 0.040),
-                (Button::Menu, (w * 0.065, h * 0.405), h * 0.040),
-            ],
+    pub fn new(space: (f32, f32), screen: (f32, f32)) -> Self {
+        let aspect = (screen.0.max(1.0) / screen.1.max(1.0)).clamp(0.5, 4.0);
+        let height = 1080.0f32;
+        let width = height * aspect;
+        let ui_scale = (space.0 / width, space.1 / height);
+        // Стик — слева внизу.
+        let stick_center = (width * 0.125, height * 0.735);
+        let stick_radius = height * 0.082;
+        // ОГОНЬ — крупная кнопка справа внизу; КАМЕРА/РУЧНИК/ГУДОК — ровной дугой вокруг неё (сверху-слева).
+        let fire_center = (width - height * 0.155, height * 0.72);
+        let fire_radius = height * 0.084;
+        let arc = height * 0.215;
+        let small = height * 0.050;
+        let mut buttons = Vec::new();
+        // Служебные — ровным рядком слева под миникартой (справа сверху их перекрывал спидометр HUD).
+        for (i, button) in [Button::Inventory, Button::Map, Button::Menu].into_iter().enumerate() {
+            buttons.push((button, (height * (0.06 + 0.108 * i as f32), height * 0.225), height * 0.042));
         }
+        for (button, deg) in [(Button::Camera, 185.0f32), (Button::Handbrake, 222.0), (Button::Horn, 258.0)] {
+            let a = deg.to_radians();
+            buttons.push((button, (fire_center.0 + arc * a.cos(), fire_center.1 + arc * a.sin()), small));
+        }
+        buttons.push((Button::Fire, fire_center, fire_radius));
+        Self { width, height, ui_scale, stick_center, stick_radius, buttons }
+    }
+
+    /// Виртуальная точка → пространство интерфейса.
+    pub fn to_ui(&self, p: (f32, f32)) -> (f32, f32) {
+        (p.0 * self.ui_scale.0, p.1 * self.ui_scale.1)
+    }
+
+    /// Прямоугольник спрайта в пространстве интерфейса: виртуальный центр и полуразмер (радиус).
+    pub fn rect_ui(&self, center: (f32, f32), radius: f32) -> Rect {
+        let (cx, cy) = self.to_ui(center);
+        let (rx, ry) = (radius * self.ui_scale.0, radius * self.ui_scale.1);
+        Rect::new(cx - rx, cy - ry, rx * 2.0, ry * 2.0)
     }
 
     pub fn stick_hit(&self, p: (f32, f32)) -> bool {
@@ -144,7 +156,7 @@ impl Layout {
     }
 
     pub fn button_at(&self, p: (f32, f32)) -> Option<Button> {
-        self.buttons.iter().find(|(_, c, r)| dist2(p, *c) <= (r * 1.25).powi(2)).map(|(b, _, _)| *b)
+        self.buttons.iter().find(|(_, c, r)| dist2(p, *c) <= (r * 1.3).powi(2)).map(|(b, _, _)| *b)
     }
 }
 
@@ -306,10 +318,10 @@ impl Touch {
         });
     }
 
-    fn font(&mut self, space: (f32, f32)) -> Option<&text::Font> {
-        if self.last_space != space {
-            self.last_space = space;
-            let size = (space.1 / 1080.0 * 12.5).max(7.5);
+    fn font(&mut self, screen: (f32, f32)) -> Option<&text::Font> {
+        if self.last_space != screen {
+            self.last_space = screen;
+            let size = (screen.1 / 1080.0 * 12.5).max(7.5);
             self.font = text::system_font("Arial", size, 1).or_else(|| text::system_font("Tahoma", size, 1));
         }
         self.font.as_ref()
@@ -333,13 +345,17 @@ impl Touch {
         text::draw_line(font, &line, text::TF_CENTER, &clip, sprites);
     }
 
-    /// Нарисовать экранные органы управления поверх интерфейса.
-    pub fn draw(&mut self, sprites: &mut Vec<Sprite>, space: (f32, f32)) {
+    /// Нарисовать экранные органы управления поверх интерфейса. `space` — пространство интерфейса
+    /// (`ui::layout::space()`), `screen` — размер окна в пикселях.
+    pub fn draw(&mut self, sprites: &mut Vec<Sprite>, space: (f32, f32), screen: (f32, f32)) {
         Self::ensure_textures();
-        let layout = Layout::new(space.0, space.1);
-        // Шрифт подписей зависит от space; берём после ensure_textures.
-        let font = self.font(space).cloned();
+        let layout = Layout::new(space, screen);
+        // Шрифт подписей (только для запасных процедурных кружков) — по высоте экрана.
+        let font = self.font(screen).cloned();
         let font = font.as_ref();
+        let push = |sprites: &mut Vec<Sprite>, texture: PathBuf, center: (f32, f32), radius: f32, color: u32| {
+            sprites.push(Sprite { texture: Some(texture), rect: layout.rect_ui(center, radius), uv: [0.0, 0.0, 1.0, 1.0], color, quad: None });
+        };
 
         // Стик: основание и ручка в отклонённом положении. Со спрайтами — PNG из assets/ui/touch,
         // без них — процедурные круги.
@@ -348,15 +364,15 @@ impl Touch {
         let knob = (cx + self.stick_vec.0 * r * 0.85, cy + self.stick_vec.1 * r * 0.85);
         let active = self.stick_id.is_some();
         if let Some(base) = asset_texture("stick_base") {
-            textured(sprites, base, (cx, cy), r * 1.42, 0xFFFFFFFF);
+            push(sprites, base, (cx, cy), r * 1.42, 0xFFFFFFFF);
             let knob_tex = if active { asset_texture("stick_knob_active") } else { None }.or_else(|| asset_texture("stick_knob"));
             if let Some(knob_tex) = knob_tex {
-                textured(sprites, knob_tex, knob, r * 0.62, 0xFFFFFFFF);
+                push(sprites, knob_tex, knob, r * 0.62, 0xFFFFFFFF);
             }
         } else {
-            Self::circle(sprites, DISC_TEXTURE, (cx, cy), r * 1.25, 0x55202020);
-            Self::circle(sprites, RING_TEXTURE, (cx, cy), r * 1.25, 0x66FFFFFF);
-            Self::circle(sprites, DISC_TEXTURE, knob, r * 0.55, if active { 0xE6FFFFFF } else { 0x99FFFFFF });
+            push(sprites, PathBuf::from(DISC_TEXTURE), (cx, cy), r * 1.25, 0x55202020);
+            push(sprites, PathBuf::from(RING_TEXTURE), (cx, cy), r * 1.25, 0x66FFFFFF);
+            push(sprites, PathBuf::from(DISC_TEXTURE), knob, r * 0.55, if active { 0xE6FFFFFF } else { 0x99FFFFFF });
         }
 
         // Кнопки.
@@ -365,11 +381,12 @@ impl Touch {
             let sprite = button.sprite();
             let tex = if pressed { asset_texture(&format!("{sprite}_active")) } else { None }.or_else(|| asset_texture(sprite));
             if let Some(tex) = tex {
-                textured(sprites, tex, center, radius * 1.12, 0xFFFFFFFF);
+                push(sprites, tex, center, radius * 1.12, 0xFFFFFFFF);
             } else {
-                Self::circle(sprites, DISC_TEXTURE, center, radius, if pressed { 0xCC4A90D9 } else { 0x99202020 });
-                Self::circle(sprites, RING_TEXTURE, center, radius, if pressed { 0xFFFFFFFF } else { 0x88FFFFFF });
-                Self::label(font, sprites, space, center, button.label(), if pressed { 0xFFFFFFFF } else { 0xE6FFFFFF });
+                push(sprites, PathBuf::from(DISC_TEXTURE), center, radius, if pressed { 0xCC4A90D9 } else { 0x99202020 });
+                push(sprites, PathBuf::from(RING_TEXTURE), center, radius, if pressed { 0xFFFFFFFF } else { 0x88FFFFFF });
+                let ui_center = layout.to_ui(center);
+                Self::label(font, sprites, space, ui_center, button.label(), if pressed { 0xFFFFFFFF } else { 0xE6FFFFFF });
             }
         }
     }
@@ -381,10 +398,27 @@ mod tests {
 
     #[test]
     fn layout_hits_controls() {
-        let l = Layout::new(1920.0, 1080.0);
+        // 16:9 экран и растянутый 4:3-пространство интерфейса (как в оригинале HTA): круги остаются круглыми.
+        let l = Layout::new((1024.0, 768.0), (1920.0, 1080.0));
+        assert!((l.width - 1920.0).abs() < 1e-3);
         assert!(l.stick_hit(l.stick_center));
-        assert_eq!(l.button_at(l.buttons[0].1), Some(Button::Fire));
+        let fire = l.buttons.iter().find(|(b, _, _)| *b == Button::Fire).expect("огонь").1;
+        assert_eq!(l.button_at(fire), Some(Button::Fire));
         assert_eq!(l.button_at((960.0, 300.0)), None);
+        // Квадратный спрайт в виртуальных единицах остаётся квадратом в пикселях экрана:
+        // ширина/высота прямоугольника в пространстве интерфейса соотносятся как 1024/768.
+        let rect = l.rect_ui((960.0, 540.0), 100.0);
+        let screen_w = rect.w * 1920.0 / 1024.0;
+        let screen_h = rect.h * 1080.0 / 768.0;
+        assert!((screen_w - screen_h).abs() < 1e-2, "{screen_w} vs {screen_h}");
+        // Кнопки не перекрывают друг друга и стик.
+        for (i, (b, c, r)) in l.buttons.iter().enumerate() {
+            assert!(dist2(*c, l.stick_center).sqrt() > r + l.stick_radius * 1.2, "кнопка {b:?} задевает стик");
+            for (b2, c2, r2) in l.buttons.iter().skip(i + 1) {
+                assert!(dist2(*c, *c2).sqrt() > r * 1.12 + r2 * 1.12, "кнопки {b:?} и {b2:?} перекрываются");
+            }
+            assert!(c.0 - r * 1.12 >= 0.0 && c.0 + r * 1.12 <= l.width && c.1 - r * 1.12 >= 0.0 && c.1 + r * 1.12 <= l.height, "кнопка {b:?} за краем экрана");
+        }
     }
 
     #[test]

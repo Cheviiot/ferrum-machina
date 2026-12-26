@@ -2770,8 +2770,9 @@ impl App {
     fn handle_touch(&mut self, touch: winit::event::Touch) {
         self.touch.used = true;
         let Some((space, window)) = self.touch_space() else { return };
+        let layout = touch::Layout::new(space, window);
         let screen = (touch.location.x as f32, touch.location.y as f32);
-        let ip = (screen.0 * space.0 / window.0, screen.1 * space.1 / window.1);
+        let ip = (screen.0 / window.0 * layout.width, screen.1 / window.1 * layout.height);
         // Катсцена игры: короткое касание — следующая реплика, долгое (≥0,7 с) — пропуск всей катсцены.
         // В главном меню (и поверх открытых меню/окон) касания всегда работают как мышь: там свои заставки.
         let cinematic = !self.menu_open() && !self.modal_running()
@@ -2815,7 +2816,6 @@ impl App {
                     }
                     return;
                 }
-                let layout = touch::Layout::new(space.0, space.1);
                 if self.touch.stick_id.is_none() && layout.stick_hit(ip) {
                     self.touch.stick_id = Some(touch.id);
                     self.touch.stick_origin = ip;
@@ -2845,7 +2845,6 @@ impl App {
                         self.inventory_mouse("move", 0.0);
                     }
                 } else if self.touch.stick_id == Some(touch.id) {
-                    let layout = touch::Layout::new(space.0, space.1);
                     self.touch.update_stick(ip, layout.stick_radius * 1.15);
                     self.touch_apply();
                 }
@@ -3307,7 +3306,7 @@ impl App {
                             let show_cursor = !self.captured && !hidden && !cfg!(target_os = "android") && !touch_visible;
                             ui.overlay(show_cursor.then_some(mouse), w, &mut state.renderer.ui.sprites);
                             if touch_visible {
-                                self.touch.draw(&mut state.renderer.ui.sprites, space);
+                                self.touch.draw(&mut state.renderer.ui.sprites, space, (w, h));
                             } else if self.touch.controls_active() {
                                 let mode = if menu_in_game { 2 } else { usize::from(cinematic) };
                                 let _ = self.touch.cancel_into(&mut self.imp, mode);
