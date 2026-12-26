@@ -19,7 +19,7 @@ bytemuck = { version = "1", features = ["derive", "min_const_generics"] }
 cpal = "0.15"
 encoding_rs = "0.8"
 glam = { version = "0.29", features = ["bytemuck"] }
-image = { version = "0.25", default-features = false, features = ["png", "tga", "bmp"] }
+image = { version = "0.25", default-features = false, features = ["png", "tga", "bmp", "ico"] }
 lewton = "0.10"
 mlua = { version = "0.10", features = ["lua51", "vendored"] }
 # №266: распределитель памяти быстрее системного Windows на мелких выделениях кадра (частицы, команды, строки).
@@ -32,6 +32,8 @@ winit = "0.30"
 # Шрифты окон на Linux/Unix: подбор файла через fontconfig и растеризация `ab_glyph` (на Windows — GDI).
 [target.'cfg(not(windows))'.dependencies]
 ab_glyph = "0.2"
+# Буфер обмена консоли на Linux (X11/XWayland; на Windows — Win32 Clipboard API).
+arboard = { version = "3", default-features = false }
 
 # Шрифты окон — растеризация TTF средствами Windows (GDI), как в `Font::CreateFromTtf` оригинала; буфер обмена консоли.
 [target.'cfg(windows)'.dependencies]

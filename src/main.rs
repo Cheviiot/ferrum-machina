@@ -462,6 +462,14 @@ fn main() -> Result<()> {
     Ok(())
 }
 
+/// Иконка окна из `exm-rust.ico` (на Windows её несёт ресурс exe).
+#[cfg(not(windows))]
+fn window_icon() -> Option<winit::window::Icon> {
+    let icon = image::load_from_memory_with_format(include_bytes!("../exm-rust.ico"), image::ImageFormat::Ico).ok()?.to_rgba8();
+    let (width, height) = icon.dimensions();
+    winit::window::Icon::from_rgba(icon.into_raw(), width, height).ok()
+}
+
 /// Под Wine/Proton используем Vulkan: встроенный D3DCompile не компилирует шейдеры движка.
 fn graphics_instance() -> wgpu::Instance {
     let mut desc = wgpu::InstanceDescriptor::default();
@@ -1639,7 +1647,10 @@ impl App {
         // своём мониторе), а `--size` задаёт окно явно.
         let settings = self.settings.take().unwrap_or_else(|| settings::Settings::load(&self.game));
         let (width, height) = if self.args.size_set { self.args.size } else { (settings.width, settings.height) };
-        let mut attrs = Window::default_attributes().with_title(format!("exm — {}", self.level.name)).with_inner_size(winit::dpi::PhysicalSize::new(width, height));
+        let attrs = Window::default_attributes().with_title(format!("exm — {}", self.level.name)).with_inner_size(winit::dpi::PhysicalSize::new(width, height));
+        // На Windows иконка встроена в exe (`exm-rust.rc`), на Linux/Unix её ставит окно из того же `exm-rust.ico`.
+        #[cfg(not(windows))]
+        let attrs = attrs.with_window_icon(window_icon());
         let window = Arc::new(event_loop.create_window(attrs)?);
         if settings.fullscreen && !self.args.size_set {
             window.set_fullscreen(Some(fullscreen_mode(&window, width, height)));

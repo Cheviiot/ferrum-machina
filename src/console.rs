@@ -611,12 +611,33 @@ pub(crate) fn get_clipboard() -> Option<String> {
     }
 }
 
+/// Буфер обмена на Linux/Unix: arboard (X11/XWayland). Объект один на процесс — соединение с X-сервером.
 #[cfg(not(windows))]
-fn set_clipboard(_s: &str) {}
+mod unix_clipboard {
+    use std::sync::Mutex;
+
+    static CLIPBOARD: Mutex<Option<arboard::Clipboard>> = Mutex::new(None);
+
+    pub(super) fn with<R>(f: impl FnOnce(&mut arboard::Clipboard) -> R) -> Option<R> {
+        let mut guard = CLIPBOARD.lock().ok()?;
+        if guard.is_none() {
+            *guard = arboard::Clipboard::new().ok();
+        }
+        let clipboard = guard.as_mut()?;
+        Some(f(clipboard))
+    }
+}
+
+#[cfg(not(windows))]
+fn set_clipboard(s: &str) {
+    unix_clipboard::with(|c| {
+        let _ = c.set_text(s.to_string());
+    });
+}
 
 #[cfg(not(windows))]
 pub(crate) fn get_clipboard() -> Option<String> {
-    None
+    unix_clipboard::with(|c| c.get_text().ok()).flatten()
 }
 
 #[cfg(test)]
