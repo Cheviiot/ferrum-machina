@@ -1,3 +1,5 @@
 /target
 *.png
 shots/
+# Иконки Android (корневой *.png их не игнорирует)
+!android/app/src/main/res/mipmap-*/ic_launcher.png
