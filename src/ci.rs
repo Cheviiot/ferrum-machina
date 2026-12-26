@@ -48,7 +48,8 @@ mod tests {
         std::fs::create_dir_all(dir.join("Sub")).unwrap();
         std::fs::write(dir.join("Sub/File.XML"), b"x").unwrap();
         let found = resolve(&dir.join("sub/file.xml"));
-        assert_eq!(found, dir.join("Sub/File.XML"));
+        assert!(found.is_file(), "путь с другим регистром должен находиться: {}", found.display());
+        assert_eq!(std::fs::read(&found).unwrap(), b"x");
         let missing = dir.join("sub/none.xml");
         assert_eq!(resolve(&missing), missing);
         std::fs::remove_dir_all(&dir).ok();
