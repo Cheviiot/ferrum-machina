@@ -23,8 +23,8 @@
 | 607 | | Android: видео WMV через библиотеку (FFmpeg `.so`/libav) вместо `ffmpeg` CLI | свободна | — | На десктопе работает `ffmpeg` CLI; на Android ролики пока пропускаются |
 | 606 | | Android: touch-ввод (касание → мышь) и экранные органы управления | свободна | — | Нужны виртуальный стик, газ/тормоз/руль, кнопки огня/гудка/карты |
 | 605 | | Проверить на Linux живое окно (Wayland/X11), захват мыши и звук | ждёт данных | — | Нужен запуск пользователем на GNOME Wayland: `./target/agent/fast/ferrum-machina --game /home/cheviiot/Project/Games/hta-test` |
-| 604 | | CI на все ОС: Ubuntu (обяз.), macOS, Windows, Android | в работе | opencode | Ubuntu прошёл (199 тестов); Windows-ошибка `ID3DBlob` устранена удалением FXC; новый прогон и macOS/Android — ожидают проверки |
-| 603 | | Android-каркас: lib+bin, `android_main`, поиск данных, шрифты `/system/fonts`, NDK | в работе | opencode | `cargo check --lib --target aarch64-linux-android` с NDK r27c прошёл; остались touch, жизненный цикл, видео, Gradle (`STACK.md`) |
+| 604 | | CI на все ОС: Ubuntu (обяз.), macOS, Windows, Android | в работе | opencode | Ubuntu прошёл (199 тестов); Windows-ошибка `ID3DBlob` устранена удалением FXC; добавлена experimental-джоба `android arm64`; macOS/Windows/Android — ожидают прогона |
+| 603 | | Android-каркас: lib+bin, `android_main`, поиск данных, шрифты `/system/fonts`, NDK | готово | opencode | `cargo build --lib --target aarch64-linux-android` с NDK r27c собрал `libferrum_machina.so` (ELF ARM aarch64); на устройстве ещё не запускался; touch/цикл/видео/Gradle — задачи 606/607/609 |
 | 602 | | Бренд Ferrum Machina: имя, `ferrum-machina`, строки/иконка, репозиторий и ветка `main` | готово | opencode | Коммиты `1355bbc`..`b3160c1`, `f19c5de`; репозиторий `Cheviiot/ferrum-machina` |
 | 601 | | Кроссплатформенное ядро: ffmpeg-видео, fontdb/ab_glyph, arboard, `ci::resolve`, DX9-формат через MojoShader/Naga + `libvkd3d-shader`, ps_1_1-блум, sans Windows bindings | проверить в игре | opencode | 199 тестов; Linux headless: r1m1 `--shot`/`--drive`, меню, `--video`, save/load, прибой, блум. Живое окно/звук — нет. Коммиты `064babc`..`b3160c1` |
 

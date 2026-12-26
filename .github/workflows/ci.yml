@@ -49,3 +49,33 @@ jobs:
 
       - name: Тесты
         run: cargo test --profile fast --target-dir target/agent -- --test-threads=1
+
+  android:
+    name: android arm64
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - uses: Swatinem/rust-cache@v2
+
+      - uses: nttld/setup-ndk@v1
+        id: setup-ndk
+        with:
+          ndk-version: r27c
+          add-to-path: true
+
+      - name: Сборка libferrum_machina.so (arm64-v8a)
+        env:
+          ANDROID_NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
+        run: |
+          TOOL="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          export CC_aarch64_linux_android="$TOOL/aarch64-linux-android26-clang"
+          export CXX_aarch64_linux_android="$TOOL/aarch64-linux-android26-clang++"
+          export AR_aarch64_linux_android="$TOOL/llvm-ar"
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$TOOL/aarch64-linux-android26-clang"
+          cargo build --lib --target aarch64-linux-android --target-dir target/android

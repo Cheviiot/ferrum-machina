@@ -94,9 +94,10 @@ cargo test  --profile fast --target-dir target/agent -- --test-threads=1
   (ffmpeg-кадр 850×638), сохранение/загрузка — работают.
 - Блум загружен игровым шейдером: `блум: …/post_composite_ps20.asm` (собственный ps_1_1-ассемблер).
 - Шрифт: `Arial` → Liberation Sans, `Lucida Console` → моноширинный fallback; консоль рисуется.
-- **Android (проверка типами):** `cargo check --lib --target aarch64-linux-android` с Android NDK r27c
-  (переменные `CC_aarch64_linux_android` и т. п.) проходит; `android_main`, поиск данных, шрифты и звук
-  (Oboe через `cpal`) компилируются. Сборка `.so`/APK и запуск на устройстве ещё впереди.
+- **Android (сборка cdylib):** `cargo build --lib --target aarch64-linux-android` с Android NDK r27c
+  (переменные `CC_aarch64_linux_android` и т. п.) проходит — собран `libferrum_machina.so` (ELF 64-bit ARM
+  aarch64); `android_main`, поиск данных, шрифты и звук (Oboe через `cpal`) собраны. Запуск на устройстве/эмуляторе
+  и APK ещё впереди; в CI добавлена experimental-джоба `android arm64`.
 - **CI:** первый прогон Ubuntu прошёл (сборка + 199 тестов); Windows упал на старом импорте FXC
   (`ID3DBlob`), после чего FXC/crate `windows` удалены; macOS в очереди. Актуальный прогон — после пуша.
 
@@ -107,8 +108,8 @@ Windows/macOS-сборки, Android на устройстве/эмуляторе
 
 - [x] Ubuntu CI (сборка + 199 тестов) — зелёный; [ ] прогон macOS/Windows/Android до зелёного и добавление
       Android-джобы в `.github/workflows/ci.yml`.
-- [x] Каркас Android: `lib`+`bin`, `android_main`, поиск данных, шрифты `/system/fonts`, проверка NDK;
-      [ ] touch-ввод и экранные органы управления, жизненный цикл, видео, буфер обмена JNI, Gradle/APK (`STACK.md`).
+- [x] Каркас Android: `lib`+`bin`, `android_main`, поиск данных, шрифты `/system/fonts`, сборка `libferrum_machina.so`
+      с NDK r27c; [ ] touch-ввод и экранные органы управления, жизненный цикл, видео, буфер обмена JNI, Gradle/APK (`STACK.md`).
 - [x] Убрать `windows` crate и `d3dcompiler_47.dll`: `.fx` на всех ОС идёт через `libvkd3d-shader`.
 - [ ] Поддержка `.fx` в полном объёме: vkd3d-shader 1.11 не тянет `sampler_state` и
       `uniform initializer` — нужна версия 2.x или вендоринг; тесты на реальных `.fx` модов.

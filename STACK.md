@@ -40,11 +40,18 @@ Android NDK r27+ (clang для C-зависимостей: Lua, Oboe, MojoShader
 
 ```sh
 rustup target add aarch64-linux-android
-cargo install cargo-ndk
-export ANDROID_NDK_HOME=$HOME/Android/Sdk/ndk/27.2.12479018
-cargo ndk -t arm64-v8a -p 26 build --lib --profile fast
-# → target/fast/aarch64-linux-android/libferrum_machina.so
+export ANDROID_NDK_HOME=$HOME/Project/Games/android-ndk/android-ndk-r27c   # или $HOME/Android/Sdk/ndk/...
+TOOL=$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin
+export CC_aarch64_linux_android=$TOOL/aarch64-linux-android26-clang
+export CXX_aarch64_linux_android=$TOOL/aarch64-linux-android26-clang++
+export AR_aarch64_linux_android=$TOOL/llvm-ar
+export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=$TOOL/aarch64-linux-android26-clang
+cargo build --lib --target aarch64-linux-android --target-dir target/android
+# → target/android/aarch64-linux-android/debug/libferrum_machina.so (ELF 64-bit ARM aarch64)
 ```
+
+То же через `cargo-ndk`: `cargo ndk -t arm64-v8a -p 26 build --lib --profile fast`. **Проверено:** сборка
+`libferrum_machina.so` (debug, NDK r27c) проходит; .so не проверялся на устройстве/эмуляторе, APK ещё не собирается.
 
 Структура APK (план, Gradle-проект в `android/`):
 
@@ -59,7 +66,8 @@ cargo ndk -t arm64-v8a -p 26 build --lib --profile fast
 Что уже сделано для Android в коде:
 
 - `src/lib.rs`: `android_main(app)`, `create_event_loop()` с `with_android_app`, `android_logger`;
-- `cargo check --lib --target aarch64-linux-android` с NDK r27c проходит (проверено на этой машине);
+- сборка `cargo build --lib --target aarch64-linux-android` с NDK r27c проходит — получен `libferrum_machina.so`
+  (ELF 64-bit ARM aarch64; проверено на этой машине); на устройстве/эмуляторе ещё не запускалось;
 - `Game::locate`: поиск игры в `external_data_path()/game`, `external_data_path()`,
   `internal_data_path()/game`, `internal_data_path()`, плюс `EXM_GAME` на всех ОС;
 - шрифты: `fontdb` сканирует `/system/fonts`, `/product/fonts`, алиасы Roboto/Noto/Droid;
@@ -88,6 +96,6 @@ cargo ndk -t arm64-v8a -p 26 build --lib --profile fast
   notarization; `ffmpeg` через Homebrew или в бандле.
 - **Linux**: бинарник + `.desktop` + иконка; пакеты `.deb`/`.rpm`/AppImage (`cargo-packager`);
   зависимости: Vulkan, ALSA, X11/Wayland, fontconfig, шрифты, `ffmpeg`, опционально `libvkd3d1`.
-- **CI** (`.github/workflows/ci.yml`): Ubuntu — обязательный; macOS и Windows — пока experimental
-  (`continue-on-error`); Android-джоба (`cargo ndk … --lib`) добавляется после локальной проверки сборки `.so`.
-  Правила/статусы — `CLAUDE.md` и `CROSSPLATFORM.md`, задачи — `TASKS.md`.
+- **CI** (`.github/workflows/ci.yml`): Ubuntu — обязательный; macOS, Windows и Android (`android arm64`,
+  `cargo build --lib --target aarch64-linux-android`) — пока experimental (`continue-on-error`); после стабилизации
+  сделать обязательными. Правила/статусы — `CLAUDE.md` и `CROSSPLATFORM.md`, задачи — `TASKS.md`.
