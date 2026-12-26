@@ -61,4 +61,11 @@ if [ ! -f "$SO" ]; then
 fi
 mkdir -p "$ROOT/android/app/src/main/jniLibs/$ABI"
 cp -f "$SO" "$ROOT/android/app/src/main/jniLibs/$ABI/libferrum_machina.so"
-echo "Готово: android/app/src/main/jniLibs/$ABI/libferrum_machina.so"
+# libc++_shared.so из NDK sysroot: C++-зависимости (Oboe/AAudio, Lua, MojoShader) — рядом с движком.
+SYSROOT_LIB="$(dirname "$TOOL")/sysroot/usr/lib/$TARGET/libc++_shared.so"
+if [ -f "$SYSROOT_LIB" ]; then
+    cp -f "$SYSROOT_LIB" "$ROOT/android/app/src/main/jniLibs/$ABI/libc++_shared.so"
+else
+    echo "Внимание: не найден $SYSROOT_LIB (libc++_shared.so)" >&2
+fi
+echo "Готово: android/app/src/main/jniLibs/$ABI/libferrum_machina.so (+ libc++_shared.so)"

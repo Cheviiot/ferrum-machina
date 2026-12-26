@@ -6,6 +6,10 @@ fn main() {
     if target_os == "android" {
         // Android 15+ (16 КБ страницы памяти): выравнивание сегментов нативной библиотеки.
         println!("cargo:rustc-link-arg=-Wl,-z,max-page-size=16384");
+        // C++-часть C-крейтов (Oboe/AAudio через cpal, Lua и MojoShader собираются cc): нужен libc++_shared.so.
+        // Без него dlopen падает с «cannot locate symbol __cxa_pure_virtual». Библиотека кладётся рядом
+        // скриптом tools/android/build-lib.sh из NDK sysroot.
+        println!("cargo:rustc-link-lib=dylib=c++_shared");
         return;
     }
     if target_os != "windows" {
