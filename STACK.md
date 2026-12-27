@@ -91,9 +91,14 @@ gradle -p android assembleDebug
     предлагает создать профиль.
   - Проверено на эмуляторе Android 16: чистая установка `adb uninstall` + `install -r`, OBB удалён,
     распаковка 0 пропусков, HD-меню, «Новый профиль» → «Создать», «Новая игра» → `r1m1` (~7,6 с), HD-HUD,
-    стик/кнопки/обзор камеры; APK 846 МБ (debug-подпись, `sha256 5589ff1d…`), сохранён как
+    стик/кнопки/обзор камеры; APK 846 МБ (debug-подпись, `sha256 2117b3b6…`), сохранён как
     `target/local/ferrum-machina-android-full.apk` (внутри репозитория, `target/` в `.gitignore`). В APK входят
     лицензионные данные игры и ComRem — только для личного использования, не для публикации.
+  - **Видеокарты без сжатых текстур BC (Adreno/Mali на реальных телефонах):** `render::create_device` больше не
+    требует `TEXTURE_COMPRESSION_BC` (раньше `request_device` падал на телефоне — «не запускается» на Poco X8 Pro
+    Max); если адаптер BC не умеет, DXT1/3/5 распаковываются на CPU (`dds::Texture::decode_rgba_mips` → RGBA8, все
+    мипы), на эмуляторе/десктопе BC используется как раньше. Проверка: тест `decode_rgba_mips_covers_every_level`,
+    снимок `r1m1` с `EXM_NO_BC=1` против обычного (средняя разница 0,11 из 255).
   - Локальная сборка (на машине владельца): JDK 17, Android SDK platform 34 + build-tools 34.0.0, Gradle 8.9
     в `target/local/android-build-tools/{jdk,sdk,gradle-8.9}` (кэш Gradle — `GRADLE_USER_HOME=target/local/gradle-home`):
     `JAVA_HOME=target/local/android-build-tools/jdk ANDROID_HOME=target/local/android-build-tools/sdk

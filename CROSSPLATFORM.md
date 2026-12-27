@@ -116,7 +116,7 @@ cargo test  --profile fast --target-dir target/agent -- --test-threads=1
   собирает **debug APK** (~45 МБ, артефакт `ferrum-machina-android-debug`). Локально Gradle не запускался (нет JDK/SDK);
   на устройстве/эмуляторе APK ещё не проверялся.
 - **CI:** все четыре джобы зелёные на одном прогоне — `ubuntu-latest`, `macos-latest`, `windows-latest`
-  (сборка `fast` + **202 теста**) и `android arm64` (cdylib + Gradle `assembleDebug`, APK в артефакте);
+  (сборка `fast` + **203 теста**) и `android arm64` (cdylib + Gradle `assembleDebug`, APK в артефакте);
   `continue-on-error` снят, джобы обязательные.
 
 - **Android (эмулятор Android 16, API 36, x86_64 + ARM-трансляция, Androidbox):** debug APK из CI установлен
@@ -130,8 +130,11 @@ cargo test  --profile fast --target-dir target/agent -- --test-threads=1
   **Единый APK** (`-PgameAssetsDir=...`, данные ComRem в `assets/game/data` + `game_files.txt`, 846 МБ):
   чистая установка без OBB, распаковка 7972 файлов ~6–7 с, «Новый профиль» → «Создать», HD-меню, `r1m1`,
   HD-HUD и тач-управление — проверены. Обычная сборка из CI без данных — ~28 МБ (`.so` без отладочных
-  символов). Не проверены: звук на слух, буфер обмена JNI, видео (нет `ffmpeg` CLI), реальное устройство,
-  моды (SDP, Absque Nota, Booster Mod и др. — нужны их данные).
+  символов). **Видеокарты без BC (Adreno/Mali):** DXT-текстуры распаковываются на CPU
+  (`dds::decode_rgba_mips`), BC запрашивается только если адаптер умеет — исправлен незапуск на Poco X8
+  Pro Max (проверено снимками с `EXM_NO_BC=1`, на самом телефоне ещё не проверено). Не проверены: звук на
+  слух, буфер обмена JNI, видео (нет `ffmpeg` CLI), реальное устройство (кроме этого исправления), моды (SDP,
+  Absque Nota, Booster Mod и др. — нужны их данные).
 
 Ещё не проверено вживую: окно/ввод/захват мыши и звук на Linux (Wayland/X11), живые окна Windows/macOS,
 реальное Android-устройство.

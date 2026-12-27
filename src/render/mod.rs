@@ -1079,18 +1079,27 @@ pub async fn create_device(instance: &wgpu::Instance, surface: Option<&wgpu::Sur
         })
         .await
         .ok_or_else(|| anyhow::anyhow!("не найден подходящий видеоадаптер"))?;
+    let supported = adapter.features();
+    // Сжатые BC (DXT1/3/5) есть не на всех видеокартах: Adreno/Mali на Android их обычно не умеют. Тогда не требуем
+    // эту возможность, а текстуры распаковываются на CPU (`dds::Texture::decode_rgba_mips` → `upload_texture`).
+    // `EXM_NO_BC=1` — проверка этого пути на машине, где BC есть (снимки `--shot`).
+    let mut required_features = gputime::GpuTimer::features(&adapter)
+        | overdraw::Overdraw::features(&adapter)
+        | (supported & wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES);
+    if supported.contains(wgpu::Features::TEXTURE_COMPRESSION_BC) && std::env::var_os("EXM_NO_BC").is_none() {
+        required_features |= wgpu::Features::TEXTURE_COMPRESSION_BC;
+    }
+    // Трассировка отражений (№209) — если адаптер умеет лучи (wgpu 24: Vulkan).
+    if supported.contains(raytrace::FEATURES) {
+        required_features |= raytrace::FEATURES;
+    }
     let (device, queue) = adapter
         .request_device(
             &wgpu::DeviceDescriptor {
                 label: Some("exm"),
                 // Метки времени — только для замера видеокарты (`gputime.rs`), если адаптер их умеет. MSAA 2× и 8× —
                 // умения конкретной видеокарты: без `TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES` wgpu даёт только 1 и 4.
-                required_features: wgpu::Features::TEXTURE_COMPRESSION_BC
-                    | gputime::GpuTimer::features(&adapter)
-                    | overdraw::Overdraw::features(&adapter)
-                    | (adapter.features() & wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES)
-                    // Трассировка отражений (№209) — если адаптер умеет лучи (wgpu 24: Vulkan).
-                    | (if adapter.features().contains(raytrace::FEATURES) { raytrace::FEATURES } else { wgpu::Features::empty() }),
+                required_features,
                 required_limits: wgpu::Limits::default(),
                 memory_hints: Default::default(),
             },
@@ -1100,7 +1109,8 @@ pub async fn create_device(instance: &wgpu::Instance, surface: Option<&wgpu::Sur
     crate::graphics::set_supported_samples(sample_counts(&adapter, &device));
     crate::graphics::set_ray_tracing_supported(raytrace::supported(&device));
     let info = adapter.get_info();
-    println!("видеокарта: {} ({:?}), лучи: {}", info.name, info.backend, if raytrace::supported(&device) { "есть" } else { "нет" });
+    let bc = device.features().contains(wgpu::Features::TEXTURE_COMPRESSION_BC);
+    println!("видеокарта: {} ({:?}), лучи: {}, сжатые DXT: {}", info.name, info.backend, if raytrace::supported(&device) { "есть" } else { "нет" }, if bc { "видеокарта" } else { "распаковка CPU" });
     Ok((adapter, device, queue))
 }
 
@@ -1120,13 +1130,17 @@ fn sample_counts(adapter: &wgpu::Adapter, device: &wgpu::Device) -> Vec<u32> {
 }
 
 fn upload_texture(device: &wgpu::Device, queue: &wgpu::Queue, tex: &dds::Texture) -> wgpu::TextureView {
+    let compressed = matches!(tex.format, dds::Format::Bc1 | dds::Format::Bc2 | dds::Format::Bc3);
+    let bc = compressed && device.features().contains(wgpu::Features::TEXTURE_COMPRESSION_BC);
     let format = match tex.format {
+        _ if !bc => wgpu::TextureFormat::Rgba8Unorm,
         dds::Format::Bc1 => wgpu::TextureFormat::Bc1RgbaUnorm,
         dds::Format::Bc2 => wgpu::TextureFormat::Bc2RgbaUnorm,
         dds::Format::Bc3 => wgpu::TextureFormat::Bc3RgbaUnorm,
         dds::Format::Rgba8 => wgpu::TextureFormat::Rgba8Unorm,
     };
-    let data: Vec<u8> = tex.mips.concat();
+    // Видеокарта без BC получает все уровни, распакованные в RGBA8 (AMD/NVIDIA/эмулятор — как есть, без распаковки).
+    let data: Vec<u8> = if bc { tex.mips.concat() } else { tex.decode_rgba_mips().concat() };
     let faces = tex.faces.max(1);
     let texture = device.create_texture_with_data(
         queue,

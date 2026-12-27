@@ -214,38 +214,61 @@ impl Texture {
 
     /// Верхний уровень в RGBA8.
     pub fn decode_rgba(&self) -> Vec<u8> {
-        let (w, h) = (self.width as usize, self.height as usize);
-        let src = &self.mips[0];
-        if self.format == Format::Rgba8 {
-            return src.clone();
-        }
-        let block = if self.format == Format::Bc1 { 8 } else { 16 };
-        let mut out = vec![0u8; w * h * 4];
-        let mut px = [[0u8; 4]; 16];
-        for (i, data) in src.chunks_exact(block).enumerate() {
-            let (bx, by) = (i % w.div_ceil(4), i / w.div_ceil(4));
-            match self.format {
-                Format::Bc1 => decode_color(data, true, &mut px),
-                Format::Bc2 => {
-                    decode_color(&data[8..], false, &mut px);
-                    for (k, p) in px.iter_mut().enumerate() {
-                        p[3] = ((data[k / 2] >> (4 * (k % 2))) & 0xF) * 17;
-                    }
-                }
-                _ => {
-                    decode_color(&data[8..], false, &mut px);
-                    decode_alpha(data, &mut px);
-                }
-            }
-            for (k, p) in px.iter().enumerate() {
-                let (x, y) = (bx * 4 + k % 4, by * 4 + k / 4);
-                if x < w && y < h {
-                    out[(y * w + x) * 4..][..4].copy_from_slice(p);
-                }
-            }
-        }
-        out
+        decode_blocks(self.format, &self.mips[0], self.width as usize, self.height as usize)
     }
+
+    /// Все уровни в RGBA8 в порядке `mips` (у кубической карты — грань за гранью, в каждой все уровни) —
+    /// для видеокарт без сжатых текстур BC (Adreno/Mali на Android): там текстуры распаковываются на CPU.
+    pub fn decode_rgba_mips(&self) -> Vec<Vec<u8>> {
+        if self.format == Format::Rgba8 {
+            return self.mips.clone();
+        }
+        let faces = self.faces.max(1) as usize;
+        let levels = (self.mips.len() / faces).max(1);
+        self.mips
+            .iter()
+            .enumerate()
+            .map(|(i, src)| {
+                let level = (i % levels) as u32;
+                let w = (self.width >> level).max(1) as usize;
+                let h = (self.height >> level).max(1) as usize;
+                decode_blocks(self.format, src, w, h)
+            })
+            .collect()
+    }
+}
+
+/// Распаковать блоки BC1/BC2/BC3 (DXT1/3/5) в RGBA8; для RGBA8 — вернуть как есть.
+fn decode_blocks(format: Format, src: &[u8], w: usize, h: usize) -> Vec<u8> {
+    if format == Format::Rgba8 {
+        return src.to_vec();
+    }
+    let block = if format == Format::Bc1 { 8 } else { 16 };
+    let mut out = vec![0u8; w * h * 4];
+    let mut px = [[0u8; 4]; 16];
+    for (i, data) in src.chunks_exact(block).enumerate() {
+        let (bx, by) = (i % w.div_ceil(4), i / w.div_ceil(4));
+        match format {
+            Format::Bc1 => decode_color(data, true, &mut px),
+            Format::Bc2 => {
+                decode_color(&data[8..], false, &mut px);
+                for (k, p) in px.iter_mut().enumerate() {
+                    p[3] = ((data[k / 2] >> (4 * (k % 2))) & 0xF) * 17;
+                }
+            }
+            _ => {
+                decode_color(&data[8..], false, &mut px);
+                decode_alpha(data, &mut px);
+            }
+        }
+        for (k, p) in px.iter().enumerate() {
+            let (x, y) = (bx * 4 + k % 4, by * 4 + k / 4);
+            if x < w && y < h {
+                out[(y * w + x) * 4..][..4].copy_from_slice(p);
+            }
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -280,6 +303,25 @@ mod tests {
         tex.width = 8;
         tex.mips[0].extend(texture(0, 1, 3).mips.remove(0));
         assert!(tex.has_alpha());
+    }
+
+    #[test]
+    fn decode_rgba_mips_covers_every_level() {
+        let mut block = Vec::new();
+        block.extend_from_slice(&0xF800u16.to_le_bytes()); // c0 — красный
+        block.extend_from_slice(&0u16.to_le_bytes()); // c1
+        block.extend_from_slice(&0u32.to_le_bytes()); // индексы 0 — все пиксели c0
+        let tex = Texture {
+            width: 8,
+            height: 4,
+            format: Format::Bc1,
+            faces: 1,
+            // 8×4: два блока в уровне 0; 4×2: один блок в уровне 1.
+            mips: vec![[block.as_slice(), block.as_slice()].concat(), block.clone()],
+        };
+        let mips = tex.decode_rgba_mips();
+        assert_eq!(mips.iter().map(Vec::len).collect::<Vec<_>>(), vec![8 * 4 * 4, 4 * 2 * 4]);
+        assert!(mips.iter().all(|m| m.chunks_exact(4).all(|p| p == [255, 0, 0, 255])));
     }
 
     #[test]
