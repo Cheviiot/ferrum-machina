@@ -92,11 +92,15 @@ gradle -p android assembleDebug
   - Проверено на эмуляторе Android 16: чистая установка `adb uninstall` + `install -r`, OBB удалён,
     распаковка 0 пропусков, HD-меню, «Новый профиль» → «Создать», «Новая игра» → `r1m1` (~7,6 с), HD-HUD,
     стик/кнопки/обзор камеры; APK 846 МБ (debug-подпись, `sha256 5589ff1d…`), сохранён как
-    `/home/cheviiot/Project/Games/ferrum-machina-android-full.apk`. В APK входят лицензионные данные
-    игры и ComRem — только для личного использования, не для публикации.
+    `target/local/ferrum-machina-android-full.apk` (внутри репозитория, `target/` в `.gitignore`). В APK входят
+    лицензионные данные игры и ComRem — только для личного использования, не для публикации.
   - Локальная сборка (на машине владельца): JDK 17, Android SDK platform 34 + build-tools 34.0.0, Gradle 8.9
-    в `/home/cheviiot/Project/Games/android-build-tools/{jdk,sdk,gradle-8.9}`:
-    `JAVA_HOME=.../jdk ANDROID_HOME=.../sdk gradle-8.9/bin/gradle -p android assembleDebug -PgameAssetsDir=...`.
+    в `target/local/android-build-tools/{jdk,sdk,gradle-8.9}` (кэш Gradle — `GRADLE_USER_HOME=target/local/gradle-home`):
+    `JAVA_HOME=target/local/android-build-tools/jdk ANDROID_HOME=target/local/android-build-tools/sdk
+    GRADLE_USER_HOME=target/local/gradle-home target/local/android-build-tools/gradle-8.9/bin/gradle -p android
+    assembleDebug -PgameAssetsDir=target/local/android-assets`.
+  - Все рабочие артефакты (данные ComRem, assets, тулзы, APK) держим в `target/local/`, а не в родительских
+    папках: `target/local/{hta-comrem,android-assets,android-build-tools,gradle-home,comrem-dl,ferrum-machina-android-full.apk}`.
 - Рендер: Vulkan (RADV Phoenix через ARM-трансляцию), ~30 мс/кадр на эмуляторе; блум и прибой загружаются.
 - Не проверено на Android: звук на слух, буфер обмена JNI, видео (на Android нет `ffmpeg` CLI — ролики
   пропускаются, задача 607), реальное устройство (Mali/Adreno), моды (SDP, Absque Nota, Booster Mod и др.,

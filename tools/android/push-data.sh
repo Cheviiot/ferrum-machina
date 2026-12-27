@@ -5,7 +5,7 @@
 #
 # Использование:
 #   tools/android/push-data.sh <папка игры с data> [serial]
-#     например: tools/android/push-data.sh /home/cheviiot/Project/Games/hta-comrem emulator-5580
+#     например: tools/android/push-data.sh target/local/hta-comrem emulator-5580
 # После заливки, чтобы приложение перечитало данные:
 #   adb [-s serial] shell pm clear org.ferrummachina.game   # сотрёт и сохранения/профили игры!
 #   adb [-s serial] shell am start -n org.ferrummachina.game/android.app.NativeActivity
