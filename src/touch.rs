@@ -43,6 +43,24 @@ fn asset_texture(name: &str) -> Option<PathBuf> {
 /// по умолчанию (0,5) свайп ~500 px поворачивает камеру примерно на 65° (`500 × 1,5 × 0,5 × 0,172 ≈ 64,5°`).
 pub const LOOK_GAIN: f32 = 1.5;
 
+/// Управление стиком (решение пользователя 27.12.2026: стик был слишком чувствительным — порог 0,28 сразу
+/// давал полный газ/руль). Теперь газ и руль аналоговые: мёртвая зона, кривая (степень) и лёгкое сглаживание.
+pub const STICK_DEADZONE: f32 = 0.12;
+pub const STEER_EXPO: f32 = 1.6;
+pub const THROTTLE_EXPO: f32 = 1.25;
+const STEER_TAU: f32 = 0.045;
+const THROTTLE_TAU: f32 = 0.06;
+
+/// Значение оси стика в -1…1: мёртвая зона, затем кривая `t^expo` (меньше отклик у центра, полный — у края).
+fn stick_axis(v: f32, expo: f32) -> f32 {
+    let mag = v.abs();
+    if mag <= STICK_DEADZONE {
+        return 0.0;
+    }
+    let t = ((mag - STICK_DEADZONE) / (1.0 - STICK_DEADZONE)).clamp(0.0, 1.0);
+    t.powf(expo).copysign(v)
+}
+
 pub const DISC_TEXTURE: &str = "mem:touch/disc";
 pub const RING_TEXTURE: &str = "mem:touch/ring";
 
@@ -180,6 +198,9 @@ pub struct Touch {
     pub stick_origin: (f32, f32),
     /// Нормализованное отклонение стика: x — руль, y — газ/тормоз (вверх экрана — газ).
     pub stick_vec: (f32, f32),
+    /// Сглаженные аналоговые педали и руль для физики (-1…1): газ вверх, тормоз/назад вниз, руль вправо +.
+    pub drive_throttle: f32,
+    pub drive_steer: f32,
     /// Активные касания кнопок: номер касания и кнопка.
     pub buttons: Vec<(u64, Button)>,
     /// Момент касания в катсцене: короткое — следующая реплика, долгое — пропуск катсцены.
@@ -207,6 +228,8 @@ impl Touch {
             stick_id: None,
             stick_origin: (0.0, 0.0),
             stick_vec: (0.0, 0.0),
+            drive_throttle: 0.0,
+            drive_steer: 0.0,
             buttons: Vec::new(),
             cine_down: None,
             camera_id: None,
@@ -227,6 +250,8 @@ impl Touch {
     pub fn cancel_controls(&mut self) {
         self.stick_id = None;
         self.stick_vec = (0.0, 0.0);
+        self.drive_throttle = 0.0;
+        self.drive_steer = 0.0;
         self.buttons.clear();
         self.held.clear();
         self.camera_id = None;
@@ -240,6 +265,8 @@ impl Touch {
         }
         self.stick_id = None;
         self.stick_vec = (0.0, 0.0);
+        self.drive_throttle = 0.0;
+        self.drive_steer = 0.0;
         self.buttons.clear();
         self.camera_id = None;
         had
@@ -251,6 +278,28 @@ impl Touch {
         let len = (dx * dx + dy * dy).sqrt();
         let (nx, ny) = if len > radius && len > 0.0 { (dx / len, dy / len) } else if radius > 0.0 { (dx / radius, dy / radius) } else { (0.0, 0.0) };
         self.stick_vec = (nx.clamp(-1.0, 1.0), ny.clamp(-1.0, 1.0));
+    }
+
+    /// Аналоговые педали и руль для физики по положению стика (`physics::Input.throttle/steer`):
+    /// пропорционально отклонению, с мёртвой зоной и кривой; сглаживаются по времени кадра. При отпущенном
+    /// стике плавно возвращаются к нулю. `dt` — время кадра (с).
+    pub fn drive_axes(&mut self, dt: f32) -> (f32, f32) {
+        let (x, y) = if self.stick_id.is_some() { self.stick_vec } else { (0.0, 0.0) };
+        let target_steer = stick_axis(x, STEER_EXPO);
+        let target_throttle = stick_axis(-y, THROTTLE_EXPO);
+        let dt = dt.clamp(0.0, 0.1);
+        let k_steer = 1.0 - (-dt / STEER_TAU).exp();
+        let k_throttle = 1.0 - (-dt / THROTTLE_TAU).exp();
+        self.drive_steer += (target_steer - self.drive_steer) * k_steer;
+        self.drive_throttle += (target_throttle - self.drive_throttle) * k_throttle;
+        // Доводим хвост сглаживания до нуля, чтобы отпущенный стик не оставлял микро-газ/руль.
+        if self.drive_steer.abs() < 0.003 {
+            self.drive_steer = 0.0;
+        }
+        if self.drive_throttle.abs() < 0.003 {
+            self.drive_throttle = 0.0;
+        }
+        (self.drive_throttle, self.drive_steer)
     }
 
     /// Набор удерживаемых импульсов по текущему состоянию: стик (газ/тормоз/руль) и удерживаемые кнопки.
@@ -299,8 +348,10 @@ impl Touch {
 
     /// Разовое нажатие кнопки: импульс true → разбор событий → false. Возвращает `true`, если кнопка была
     /// удерживаемой или требовала разбора (вызывающий сам решает, когда звать `dispatch_impulses`).
+    /// КАМЕРА сюда не входит: она переключает режим камеры напрямую (`Drive::cycle_camera`) в обход
+    /// `g_switchCameraAllow` (у оригинала в `config.cfg` он `false`, и импульс ничего не делал).
     pub fn tap_impulse(button: Button) -> Option<&'static str> {
-        (!button.held()).then(|| button.impulse())
+        (!button.held() && button != Button::Camera).then(|| button.impulse())
     }
 
     /// Создать текстуры круга и кольца в памяти (один раз на процесс).
@@ -449,5 +500,71 @@ mod tests {
         assert_eq!(t.wanted(), vec!["IM_CAR_BREAK", "IM_CAR_RIGHT"]);
         t.stick_vec = (0.0, 0.0);
         assert!(t.wanted().is_empty());
+    }
+
+    #[test]
+    fn stick_axis_deadzone_and_curve() {
+        assert_eq!(stick_axis(0.0, STEER_EXPO), 0.0);
+        assert_eq!(stick_axis(STICK_DEADZONE, STEER_EXPO), 0.0);
+        assert_eq!(stick_axis(-STICK_DEADZONE, STEER_EXPO), 0.0);
+        assert_eq!(stick_axis(1.0, STEER_EXPO), 1.0);
+        assert_eq!(stick_axis(-1.0, STEER_EXPO), -1.0);
+        // Кривая: середина хода заметно слабее половины полного отклонения, знак сохраняется.
+        let half = stick_axis(0.5, STEER_EXPO);
+        assert!(half > 0.2 && half < 0.45, "{half}");
+        assert_eq!(stick_axis(-0.5, STEER_EXPO), -half);
+        // Без прежнего порога 0,28: уже 0,3 хода — малый, но не полный отклик.
+        let small = stick_axis(0.3, STEER_EXPO);
+        assert!(small > 0.0 && small < 0.15, "{small}");
+        assert!(stick_axis(0.4, STEER_EXPO) > small);
+    }
+
+    #[test]
+    fn stick_drive_axes_analog_and_centers() {
+        let mut t = Touch::new();
+        t.stick_id = Some(1);
+        t.stick_origin = (0.0, 0.0);
+        let r = 102.0;
+        // Полный газ вверх: отклик нарастает сглаженно и доходит почти до 1.
+        t.update_stick((0.0, -r), r);
+        let (first, steer) = t.drive_axes(1.0 / 60.0);
+        assert!(first > 0.05 && first < 0.6, "резкий старт газа: {first}");
+        assert_eq!(steer, 0.0);
+        for _ in 0..120 {
+            t.drive_axes(1.0 / 60.0);
+        }
+        assert!((t.drive_throttle - 1.0).abs() < 0.01, "{}", t.drive_throttle);
+        // Половина вправо — руль пропорционально неполный, газ в ноль.
+        t.update_stick((r * 0.5, 0.0), r);
+        for _ in 0..120 {
+            t.drive_axes(1.0 / 60.0);
+        }
+        assert!(t.drive_steer > 0.2 && t.drive_steer < 0.45, "{}", t.drive_steer);
+        assert_eq!(t.drive_throttle, 0.0);
+        // В мёртвой зоне — ровно ноль.
+        t.update_stick((r * 0.05, r * 0.05), r);
+        for _ in 0..120 {
+            t.drive_axes(1.0 / 60.0);
+        }
+        assert_eq!((t.drive_throttle, t.drive_steer), (0.0, 0.0));
+        // Отпустили стик — плавно в ноль.
+        t.update_stick((0.0, -r), r);
+        for _ in 0..120 {
+            t.drive_axes(1.0 / 60.0);
+        }
+        assert!(t.drive_throttle > 0.9);
+        t.stick_id = None;
+        t.stick_vec = (0.0, 0.0);
+        for _ in 0..120 {
+            t.drive_axes(1.0 / 60.0);
+        }
+        assert_eq!((t.drive_throttle, t.drive_steer), (0.0, 0.0));
+    }
+
+    #[test]
+    fn camera_button_is_direct_action() {
+        assert_eq!(Touch::tap_impulse(Button::Camera), None);
+        assert_eq!(Touch::tap_impulse(Button::Map), Some("IM_UI_MAP"));
+        assert_eq!(Touch::tap_impulse(Button::Fire), None);
     }
 }

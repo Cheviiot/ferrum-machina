@@ -2582,8 +2582,19 @@ impl App {
             }
             poll_impulses(&mut self.imp, &self.game, drive, !state.free && !in_menu, mode);
             let imp = &mut self.imp;
+            // Стик на тачскрине — аналоговые педаль и руль (с мёртвой зоной, кривой и сглаживанием); клавиатура
+            // идёт прежними импульсами. Пока стик даёт ненулевой отклик, он важнее импульсов раскладки.
+            let (touch_throttle, touch_steer) = self.touch.drive_axes(dt);
+            let touch_driving = touch_throttle != 0.0 || touch_steer != 0.0;
             let input = if state.free || in_menu || drive.player_on_ext_path() {
                 physics::Input::default()
+            } else if touch_driving {
+                physics::Input {
+                    throttle: touch_throttle,
+                    steer: touch_steer,
+                    handbrake: imp.state("IM_CAR_HAND_BREAK"),
+                    auto_brake: false,
+                }
             } else {
                 let (acc, brk, left, right) = (imp.state("IM_CAR_ACC"), imp.state("IM_CAR_BREAK"), imp.state("IM_CAR_LEFT"), imp.state("IM_CAR_RIGHT"));
                 physics::Input {
@@ -2914,6 +2925,12 @@ impl App {
                     }
                     if button.held() {
                         self.touch_apply();
+                    } else if button == touch::Button::Camera {
+                        // КАМЕРА переключает режим напрямую: импульс `IM_CAR_SWITCHCAMERA` у оригинала закрыт
+                        // флагом `g_switchCameraAllow=false` и на телефоне не срабатывал.
+                        if let Some(drive) = self.state.as_mut().and_then(|s| s.drive.as_mut()) {
+                            drive.cycle_camera();
+                        }
                     } else if let Some(impulse) = touch::Touch::tap_impulse(button) {
                         let mode = self.game_mode();
                         self.imp.set_impulse(impulse, true, mode);

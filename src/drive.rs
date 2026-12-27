@@ -12494,6 +12494,16 @@ impl Drive {
         if self.player.prototype.is_empty() || !game.config_str("g_switchCameraAllow").is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "true" | "1" | "yes")) {
             return;
         }
+        self.cycle_camera();
+    }
+
+    /// Переключить камеру по кругу без проверки `g_switchCameraAllow` — для экранной кнопки КАМЕРА
+    /// (решение пользователя 27.12.2026: у оригинала флаг в `config.cfg` по умолчанию `false`, и кнопка
+    /// «не была привязана к действию»). Клавиша C по-прежнему идёт через `switch_camera` с флагом.
+    pub fn cycle_camera(&mut self) {
+        if self.player.prototype.is_empty() {
+            return;
+        }
         self.clear_camera_turn();
         self.camera_mode = match self.camera_mode {
             CameraMode::Follow => {
