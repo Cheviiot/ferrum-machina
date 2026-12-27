@@ -433,6 +433,27 @@ pub(crate) fn android_game_dirs() -> Vec<PathBuf> {
     ANDROID_GAME_DIRS.lock().map(|d| d.clone()).unwrap_or_default()
 }
 
+/// Метка «игра была свёрнута в фоне»: если Android убьёт процесс, при следующем запуске продолжим с автосейва.
+#[cfg(target_os = "android")]
+const ANDROID_RESUME_FILE: &str = ".android_resume";
+
+#[cfg(target_os = "android")]
+fn android_resume_write(root: &std::path::Path, dir: &std::path::Path) {
+    let _ = std::fs::write(root.join(ANDROID_RESUME_FILE), dir.to_string_lossy().as_bytes());
+}
+
+#[cfg(target_os = "android")]
+fn android_resume_clear(root: &std::path::Path) {
+    let _ = std::fs::remove_file(root.join(ANDROID_RESUME_FILE));
+}
+
+#[cfg(target_os = "android")]
+fn android_resume_read(root: &std::path::Path) -> Option<PathBuf> {
+    let text = std::fs::read_to_string(root.join(ANDROID_RESUME_FILE)).ok()?;
+    let dir = PathBuf::from(text.trim());
+    dir.join("maps").join("currentmap.xml").is_file().then_some(dir)
+}
+
 /// Точка входа Android-библиотеки (`cdylib`, NativeActivity): `android_main(app)`.
 #[cfg(target_os = "android")]
 #[no_mangle]
@@ -678,7 +699,12 @@ pub fn run() -> Result<()> {
         out.meta("режим", "окно");
     }
     let perf_log = perf::Log::new(&game.root);
-    let mut app = App { pacing: frame_pacer::FramePacer::default(), frame_trace, perf_log, inventory_was_open: false, args, game, level, settings: Some(settings), menu: None, death_shown: false, buttons: [false; 3], frame_dt: 0.0, state: None, keys: HashSet::new(), cursor: (0.0, 0.0), ui_tick: Instant::now(), release: false, imp: input::Impulses::new(&bindings), mouse_delta: (0.0, 0.0), touch: touch::Touch::new(), resume_save: None, bindings, looking: false, captured: false, ui_mouse: false, fire: false, speed: 80.0, last: Instant::now(), meter: (0, 0.0, 0.0, Instant::now()), worst_frame: 0.0, parts: [0.0; 4], draw_diag: ([0.0; render::RENDER_PARTS], 0), surface_diag: [0.0; 3], diag: (Instant::now(), [0.0; drive::PROF_PARTS], [0.0; drive::SYNC_PARTS]), audio: None, focused: true, started: Instant::now(), post_watch: PostWatch::default(), video: None, console, discard_input: false, was_cinematic: false };
+    // Android: приложение убили в фоне после `suspended` — продолжаем с автосейва (метка `.android_resume`).
+    #[cfg(target_os = "android")]
+    let cold_resume = android_resume_read(&game.root);
+    #[cfg(not(target_os = "android"))]
+    let cold_resume: Option<PathBuf> = None;
+    let mut app = App { pacing: frame_pacer::FramePacer::default(), frame_trace, perf_log, inventory_was_open: false, args, game, level, settings: Some(settings), menu: None, death_shown: false, buttons: [false; 3], frame_dt: 0.0, state: None, keys: HashSet::new(), cursor: (0.0, 0.0), ui_tick: Instant::now(), release: false, imp: input::Impulses::new(&bindings), mouse_delta: (0.0, 0.0), touch: touch::Touch::new(), resume_save: cold_resume, bindings, looking: false, captured: false, ui_mouse: false, fire: false, speed: 80.0, last: Instant::now(), meter: (0, 0.0, 0.0, Instant::now()), worst_frame: 0.0, parts: [0.0; 4], draw_diag: ([0.0; render::RENDER_PARTS], 0), surface_diag: [0.0; 3], diag: (Instant::now(), [0.0; drive::PROF_PARTS], [0.0; drive::SYNC_PARTS]), audio: None, focused: true, started: Instant::now(), post_watch: PostWatch::default(), video: None, console, discard_input: false, was_cinematic: false };
     event_loop.run_app(&mut app)?;
     Ok(())
 }
@@ -1664,9 +1690,14 @@ fn save_target(renderer: &render::Renderer, target: &wgpu::Texture, width: u32, 
 }
 
 struct State {
-    window: Arc<Window>,
-    surface: wgpu::Surface<'static>,
+    /// Окно и поверхность есть, только пока приложение на переднем плане: в фоне Android уничтожает SurfaceView,
+    /// а мир, рендер (`device`/текстуры/буферы) и меню остаются в памяти для мгновенного возврата.
+    window: Option<Arc<Window>>,
+    surface: Option<wgpu::Surface<'static>>,
     config: wgpu::SurfaceConfiguration,
+    /// Экземпляр wgpu и адаптер — чтобы после возврата из фона создать новую поверхность на том же устройстве.
+    instance: wgpu::Instance,
+    adapter: wgpu::Adapter,
     renderer: Renderer,
     camera: Camera,
     drive: Option<Drive>,
@@ -1824,6 +1855,8 @@ struct Boot {
     config: wgpu::SurfaceConfiguration,
     device: wgpu::Device,
     queue: wgpu::Queue,
+    instance: wgpu::Instance,
+    adapter: wgpu::Adapter,
 }
 
 impl Boot {
@@ -1927,7 +1960,7 @@ impl App {
         };
         surface.configure(&device, &config);
         // Окно сразу чёрное: до первого показанного кадра Windows рисует его белым (№314).
-        let mut boot = Boot { window, surface, config, device, queue };
+        let mut boot = Boot { window, surface, config, device, queue, instance, adapter };
         boot.clear_window();
         Ok(boot)
     }
@@ -1938,7 +1971,9 @@ impl App {
     fn boot_world(&mut self, boot: Boot) {
         match self.build_state(boot) {
             Ok(state) => {
-                state.window.request_redraw();
+                if let Some(window) = &state.window {
+                    window.request_redraw();
+                }
                 self.last = Instant::now();
                 self.state = Some(state);
             }
@@ -1950,7 +1985,7 @@ impl App {
     }
 
     fn build_state(&mut self, boot: Boot) -> Result<State> {
-        let Boot { window, surface, mut config, device, queue } = boot;
+        let Boot { window, surface, mut config, device, queue, instance, adapter } = boot;
         // Полноэкранный режим мог изменить размер окна при запуске.
         let size = window.inner_size();
         if (size.width.max(1), size.height.max(1)) != (config.width, config.height) {
@@ -1998,11 +2033,17 @@ impl App {
         );
         let (renderer, drive, camera, hud) = built?;
         let free = drive.is_none() || self.args.cam.is_some();
-        Ok(State { window, surface, config, renderer, camera, drive, hud, free, pending: 0.0, anim_ms: 0.0, loading: None, restart: None, load_save: None, sim_job: None, sim_alpha: None })
+        Ok(State { window: Some(window), surface: Some(surface), config, instance, adapter, renderer, camera, drive, hud, free, pending: 0.0, anim_ms: 0.0, loading: None, restart: None, load_save: None, sim_job: None, sim_alpha: None })
     }
 
     fn window(&self) -> Option<&Window> {
-        self.state.as_ref().map(|s| &*s.window)
+        self.state.as_ref().and_then(|s| s.window.as_deref())
+    }
+
+    /// Убрать метку «продолжить с автосейва» (пользователь ушёл в меню/вышел/выбрал новую игру).
+    fn clear_android_resume(&self) {
+        #[cfg(target_os = "android")]
+        android_resume_clear(&self.game.root);
     }
 
     /// Режим игры для раскладки (`GetCurGameMode`, номер в `input::MODES`): главное меню, катсцена, игра.
@@ -2018,7 +2059,41 @@ impl App {
         self.menu.as_ref().is_some_and(|m| m.open() || !m.in_game) || self.inventory_open() || self.state.as_ref().and_then(|s| s.drive.as_ref()).is_some_and(|d| d.modal())
     }
 
-    /// Всё нажатое отпускается молча и забывается (`ResetAllImpulses(true)`): модальное окно, потеря фокуса.
+    #[cfg(target_os = "android")]
+/// Вернуть окно и поверхность wgpu к сохранённому в памяти состоянию (после выхода из фона).
+/// Устройство, текстуры, мир и меню не пересоздаются.
+fn restore_window(event_loop: &ActiveEventLoop, state: &mut State, title: String, fullscreen: bool) -> Result<()> {
+    let (w, h) = (state.config.width.max(1), state.config.height.max(1));
+    let attrs = Window::default_attributes().with_title(title).with_inner_size(winit::dpi::PhysicalSize::new(w, h)).with_window_icon(window_icon());
+    let window = Arc::new(event_loop.create_window(attrs)?);
+    if fullscreen {
+        window.set_fullscreen(Some(fullscreen_mode(&window, w, h)));
+    }
+    window.set_cursor_visible(false);
+    let surface = state.instance.create_surface(window.clone())?;
+    let caps = surface.get_capabilities(&state.adapter);
+    if !caps.formats.contains(&state.config.format) || !caps.alpha_modes.contains(&state.config.alpha_mode) {
+        anyhow::bail!("новая поверхность не поддерживает формат {:?} / альфу {:?}", state.config.format, state.config.alpha_mode);
+    }
+    let size = window.inner_size();
+    let mut resized = false;
+    if size.width > 0 && size.height > 0 && (size.width != state.config.width || size.height != state.config.height) {
+        state.config.width = size.width;
+        state.config.height = size.height;
+        resized = true;
+    }
+    surface.configure(&state.renderer.device, &state.config);
+    if resized {
+        state.renderer.resize(state.config.width, state.config.height);
+        ui::text::set_screen_height(state.config.height);
+    }
+    state.window = Some(window);
+    state.surface = Some(surface);
+    Ok(())
+}
+
+
+/// Всё нажатое отпускается молча и забывается (`ResetAllImpulses(true)`): модальное окно, потеря фокуса.
     fn release_input(&mut self) {
         self.imp.reset_all(true);
         self.touch.cancel_controls();
@@ -2240,6 +2315,7 @@ impl App {
             println!("меню: {act:?}");
             match act {
                 ui::menu::Act::NewGame | ui::menu::Act::StartFromBegin => {
+                    self.clear_android_resume();
                     if let Some(m) = self.menu.as_mut() {
                         m.start_game();
                     }
@@ -2248,6 +2324,7 @@ impl App {
                     }
                 }
                 ui::menu::Act::QuitToMainMenu => {
+                    self.clear_android_resume();
                     if let Some(m) = self.menu.as_mut() {
                         m.open_main(&self.game);
                     }
@@ -2255,7 +2332,10 @@ impl App {
                         s.restart = Some(Restart { name: main_menu_level(&self.game), from_console: false });
                     }
                 }
-                ui::menu::Act::Quit => event_loop.exit(),
+                ui::menu::Act::Quit => {
+                    self.clear_android_resume();
+                    event_loop.exit();
+                }
                 ui::menu::Act::Settings => {
                     if let Some(m) = self.menu.as_ref() {
                         self.game.difficulty.set(m.settings.difficulty);
@@ -2267,12 +2347,13 @@ impl App {
                 }
                 ui::menu::Act::Video => {
                     let (Some(m), Some(st)) = (self.menu.as_ref(), self.state.as_ref()) else { continue };
+                    let Some(window) = st.window.as_ref() else { continue };
                     let s = &m.settings;
                     if s.fullscreen {
-                        st.window.set_fullscreen(Some(fullscreen_mode(&st.window, s.width, s.height)));
+                        window.set_fullscreen(Some(fullscreen_mode(window, s.width, s.height)));
                     } else {
-                        st.window.set_fullscreen(None);
-                        let _ = st.window.request_inner_size(winit::dpi::PhysicalSize::new(s.width, s.height));
+                        window.set_fullscreen(None);
+                        let _ = window.request_inner_size(winit::dpi::PhysicalSize::new(s.width, s.height));
                     }
                 }
                 ui::menu::Act::Bindings => {
@@ -2463,10 +2544,12 @@ impl App {
                 state.renderer.video_frame(w, h, &f);
             }
             state.renderer.video_sprites();
-            if let Ok(out) = state.surface.get_current_texture() {
-                let view = out.texture.create_view(&Default::default());
-                state.renderer.render(&view, &state.camera);
-                out.present();
+            if let Some(surface) = &state.surface {
+                if let Ok(out) = surface.get_current_texture() {
+                    let view = out.texture.create_view(&Default::default());
+                    state.renderer.render(&view, &state.camera);
+                    out.present();
+                }
             }
         }
         if !going {
@@ -2507,26 +2590,27 @@ impl App {
         if on == self.captured {
             return;
         }
+        let Some(window) = state.window.clone() else { return };
         if on {
             use winit::window::CursorGrabMode;
             // На Windows сначала Confined (Locked там не нужен); на Linux/Unix — сначала Locked: на Wayland
             // именно захват с относительным указателем даёт `DeviceEvent::MouseMotion` для обзора камеры,
             // а Confined лишь не выпускает курсор из окна. На X11 Locked не поддерживается — откат к Confined.
             #[cfg(windows)]
-            let grabbed = state.window.set_cursor_grab(CursorGrabMode::Confined).or_else(|_| state.window.set_cursor_grab(CursorGrabMode::Locked));
+            let grabbed = window.set_cursor_grab(CursorGrabMode::Confined).or_else(|_| window.set_cursor_grab(CursorGrabMode::Locked));
             #[cfg(not(windows))]
-            let grabbed = state.window.set_cursor_grab(CursorGrabMode::Locked).or_else(|_| state.window.set_cursor_grab(CursorGrabMode::Confined));
+            let grabbed = window.set_cursor_grab(CursorGrabMode::Locked).or_else(|_| window.set_cursor_grab(CursorGrabMode::Confined));
             if grabbed.is_err() {
                 return;
             }
         } else {
-            let _ = state.window.set_cursor_grab(winit::window::CursorGrabMode::None);
+            let _ = window.set_cursor_grab(winit::window::CursorGrabMode::None);
             if let Some(drive) = &mut state.drive {
                 drive.clear_camera_turn();
             }
         }
         // Курсор рисует интерфейс сам (`default.cursor`), системный не нужен ни в каком режиме.
-        state.window.set_cursor_visible(false);
+        window.set_cursor_visible(false);
         self.captured = on;
     }
 
@@ -2726,13 +2810,20 @@ impl App {
 
 impl ApplicationHandler for App {
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        // В фоне (окно отпущено) ничего не перерисовываем до `resumed`.
+        if self.state.as_ref().is_some_and(|s| s.window.is_none()) {
+            event_loop.set_control_flow(ControlFlow::Wait);
+            return;
+        }
         // Цикл окна ждёт срока кадра и может принимать мышь и клавиши в это время.
         if let Some(state) = self.state.as_ref().filter(|_| self.video.is_none()) {
             if let Some(at) = self.pacing.wake_at(self.frame_cap()).filter(|&at| Instant::now() < at) {
                 event_loop.set_control_flow(ControlFlow::WaitUntil(at));
                 return;
             }
-            state.window.request_redraw();
+            if let Some(window) = &state.window {
+                window.request_redraw();
+            }
         }
         event_loop.set_control_flow(ControlFlow::Wait);
     }
@@ -2750,36 +2841,93 @@ impl ApplicationHandler for App {
             }
         }
         self.perf_log.finish();
-        quit_now(self.state.as_ref().map(|s| &*s.window));
+        quit_now(self.state.as_ref().and_then(|s| s.window.as_deref()));
     }
 
-    /// Android: приложение уходит в фон — сохраняем игру в автосейв и отпускаем окно/поверхность wgpu.
+    /// Android: приложение уходит в фон. Сохраняем игру в автосейв (на случай, если Android убьёт процесс) и
+    /// отпускаем окно/поверхность wgpu и звук — Android уничтожает SurfaceView. Мир, рендер (`device`, текстуры,
+    /// буферы) и меню остаются в памяти: возврат из фона мгновенный, без перезагрузки карты.
     /// На десктопе winit этот вызов не делает (сворачивание окна его не запускает).
     fn suspended(&mut self, _event_loop: &ActiveEventLoop) {
         #[cfg(target_os = "android")]
         {
-            if let Some(state) = self.state.as_mut() {
+            let active = self.state.as_ref().is_some_and(|s| s.window.is_some());
+            if active {
+                let in_game = self.menu.as_ref().is_some_and(|m| m.in_game);
                 let profile = self.menu.as_ref().and_then(|m| m.profile.clone());
-                if let (Some(drive), Some(profile)) = (state.drive.as_ref(), profile) {
-                    let folder = save::slot_folder(&self.game.root, &profile, "auto_", 1);
-                    slot_save(&self.game, &self.game.root, Some(&profile), drive, &mut state.renderer, &state.camera, Some("Ferrum Machina"));
-                    let dir = save::own_dir(&self.game.root, &profile).join(&folder);
-                    if dir.join("maps").join("currentmap.xml").is_file() {
-                        self.resume_save = Some(dir);
+                let mut saved = None;
+                if let Some(state) = self.state.as_mut() {
+                    // Не сохраняем посреди загрузки/перехода карты: автосейв был бы недописанным.
+                    let ready = state.loading.is_none() && state.load_save.is_none() && state.restart.is_none();
+                    if in_game && ready {
+                        if let (Some(drive), Some(profile)) = (state.drive.as_ref(), profile.as_deref()) {
+                            let folder = save::slot_folder(&self.game.root, profile, "auto_", 1);
+                            slot_save(&self.game, &self.game.root, Some(profile), drive, &mut state.renderer, &state.camera, Some("Ferrum Machina"));
+                            let dir = save::own_dir(&self.game.root, profile).join(&folder);
+                            if dir.join("maps").join("currentmap.xml").is_file() {
+                                saved = Some(dir);
+                            }
+                        }
                     }
+                }
+                self.resume_save = saved;
+                match &self.resume_save {
+                    Some(dir) => android_resume_write(&self.game.root, dir),
+                    None => android_resume_clear(&self.game.root),
                 }
             }
             self.video = None;
             self.release_input();
-            self.state = None;
             self.audio = None;
+            if let Some(state) = self.state.as_mut() {
+                state.sim_job = None;
+                state.sim_alpha = None;
+                // Сначала поверхность, потом окно: Surface ссылается на окно.
+                state.surface = None;
+                state.window = None;
+            }
         }
     }
 
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        // Возврат из фона: мир остался в памяти — только новое окно и поверхность, без перезагрузки карты и сейва.
+        #[cfg(target_os = "android")]
+        if self.state.as_ref().is_some_and(|s| s.window.is_none()) {
+            let title = format!("{NAME} — {}", self.level.name);
+            let fullscreen = self.menu.as_ref().is_some_and(|m| m.settings.fullscreen) && !self.args.size_set;
+            let restored = match self.state.as_mut() {
+                Some(state) => App::restore_window(event_loop, state, title, fullscreen),
+                None => Err(anyhow::anyhow!("нет состояния для возврата окна")),
+            };
+            match restored {
+                Ok(()) => {
+                    self.resume_save = None;
+                    android_resume_clear(&self.game.root);
+                    self.release_input();
+                    self.focused = true;
+                    self.last = Instant::now();
+                    if let Some(menu) = self.menu.as_ref() {
+                        self.audio = Some(audio::Audio::new(&self.game, &menu.settings));
+                    }
+                    if let Some(state) = self.state.as_mut() {
+                        state.sim_job = None;
+                        state.sim_alpha = None;
+                        if let Some(window) = &state.window {
+                            window.request_redraw();
+                        }
+                    }
+                    eprintln!("Ferrum Machina: возврат из фона без перезагрузки карты");
+                    return;
+                }
+                Err(e) => {
+                    eprintln!("Ferrum Machina: возврат окна не удался ({e:#}) — перезагрузка с автосейва");
+                    self.state = None;
+                }
+            }
+        }
         if self.state.is_none() {
             let resuming = self.resume_save.is_some();
-            // После возврата из фона сразу продолжаем игру с автосейва, а не открываем главное меню.
+            // После возврата из фона (или убийства процесса в фоне) сразу продолжаем игру с автосейва.
             if resuming {
                 self.args.menu = false;
             }
@@ -2807,6 +2955,9 @@ impl ApplicationHandler for App {
             dy *= s.mouse_sensitivity * if s.flip_y { -1.0 } else { 1.0 };
         }
         let Some(state) = &mut self.state else { return };
+        if state.window.is_none() {
+            return;
+        }
         if state.drive.is_none() || state.free {
             if self.looking || self.captured {
                 state.camera.turn(dx * drive::MOUSE_SENSITIVITY, -dy * drive::MOUSE_SENSITIVITY);
@@ -2923,6 +3074,10 @@ impl App {
                     if self.touch.buttons.iter().all(|&(id, _)| id != touch.id) {
                         self.touch.buttons.push((touch.id, button));
                     }
+                    // ОГОНЬ: пока палец держит кнопку, его ведение поворачивает камеру/прицел (второй палец на стике).
+                    if button == touch::Button::Fire && self.touch.aim_touch.is_none() {
+                        self.touch.aim_touch = Some((touch.id, screen));
+                    }
                     if button.held() {
                         self.touch_apply();
                     } else if button == touch::Button::Camera {
@@ -2959,6 +3114,11 @@ impl App {
                     let (dx, dy) = (screen.0 - self.touch.camera_last.0, screen.1 - self.touch.camera_last.1);
                     self.touch.camera_last = screen;
                     self.touch_look(dx, dy);
+                } else if let Some((aim_id, last)) = self.touch.aim_touch {
+                    if aim_id == touch.id {
+                        self.touch.aim_touch = Some((touch.id, screen));
+                        self.touch_look(screen.0 - last.0, screen.1 - last.1);
+                    }
                 }
             }
             TouchPhase::Ended | TouchPhase::Cancelled => {
@@ -2977,6 +3137,9 @@ impl App {
                     self.touch.stick_id = None;
                     self.touch.stick_vec = (0.0, 0.0);
                     self.touch_apply();
+                }
+                if self.touch.aim_touch.is_some_and(|(id, _)| id == touch.id) {
+                    self.touch.aim_touch = None;
                 }
                 if self.touch.buttons.iter().any(|&(id, _)| id == touch.id) {
                     self.touch.buttons.retain(|&(id, _)| id != touch.id);
@@ -3023,6 +3186,10 @@ impl App {
     }
 
     fn handle_window_event(&mut self, event_loop: &ActiveEventLoop, event: WindowEvent) {
+        // В фоне (окно отпущено) события окна не обрабатываем.
+        if self.state.as_ref().is_some_and(|s| s.window.is_none()) {
+            return;
+        }
         // Пока идёт ролик, ввод — только ему: `Esc` при отпускании прерывает его (`EV_KEY_UP` → `M3dVideoPlayer->Stop`).
         if self.video.is_some() {
             match event {
@@ -3255,15 +3422,20 @@ impl App {
             WindowEvent::Touch(touch) => self.handle_touch(touch),
             WindowEvent::Resized(size) => {
                 if let Some(state) = &mut self.state {
-                    if size.width > 0 && size.height > 0 {
+                    if size.width > 0 && size.height > 0 && state.surface.is_some() {
                         state.config.width = size.width;
                         state.config.height = size.height;
-                        state.surface.configure(&state.renderer.device, &state.config);
+                        if let Some(surface) = &state.surface {
+                            surface.configure(&state.renderer.device, &state.config);
+                        }
                         state.renderer.resize(size.width, size.height);
                     }
                 }
             }
             WindowEvent::RedrawRequested => {
+                if self.state.as_ref().is_some_and(|s| s.window.is_none()) {
+                    return;
+                }
                 let frame_cap = self.frame_cap();
                 let Some(now) = self.pacing.begin_frame(frame_cap) else { return };
                 // Части кадра до него — долгий кадр в `exm_perf.log` пишет, что в нём выросло (№146).
@@ -3277,8 +3449,8 @@ impl App {
                 let dt = interval.as_secs_f32().min(0.1);
                 self.last = now;
                 if self.video_frame(dt) {
-                    if let Some(s) = self.state.as_ref() {
-                        s.window.request_redraw();
+                    if let Some(window) = self.state.as_ref().and_then(|s| s.window.as_ref()) {
+                        window.request_redraw();
                     }
                     return;
                 }
@@ -3333,7 +3505,11 @@ impl App {
                         Err(e) => eprintln!("загрузка сейва: {e:#}"),
                     }
                     self.last = Instant::now();
-                    state.window.request_redraw();
+                    #[cfg(target_os = "android")]
+                    android_resume_clear(&self.game.root);
+                    if let Some(window) = &state.window {
+                        window.request_redraw();
+                    }
                     self.forget_input_after_load();
                     return;
                 }
@@ -3365,7 +3541,11 @@ impl App {
                         }
                     }
                     self.last = Instant::now();
-                    state.window.request_redraw();
+                    #[cfg(target_os = "android")]
+                    android_resume_clear(&self.game.root);
+                    if let Some(window) = &state.window {
+                        window.request_redraw();
+                    }
                     self.forget_input_after_load();
                     return;
                 }
@@ -3382,17 +3562,21 @@ impl App {
                         Err(e) => eprintln!("переезд: {e:#}"),
                     }
                     self.last = Instant::now();
-                    state.window.request_redraw();
+                    if let Some(window) = &state.window {
+                        window.request_redraw();
+                    }
                     self.forget_input_after_load();
                     return;
                 }
                 // Вертикальная синхронизация (№146) меняется сразу: поверхность — с новым режимом показа.
                 if let Some(mode) = self.menu.as_ref().map(|m| m.settings.graphics.present_mode()).filter(|&m| m != state.config.present_mode) {
                     state.config.present_mode = mode;
-                    state.surface.configure(&state.renderer.device, &state.config);
+                    if let Some(surface) = &state.surface {
+                        surface.configure(&state.renderer.device, &state.config);
+                    }
                 }
                 let acquire_started = Instant::now();
-                let frame = state.surface.get_current_texture();
+                let frame = state.surface.as_ref().expect("поверхность").get_current_texture();
                 let acquire_ms = acquire_started.elapsed().as_secs_f64() * 1000.0;
                 self.surface_diag[0] += acquire_ms;
                 self.surface_diag[1] = self.surface_diag[1].max(acquire_ms);
@@ -3516,7 +3700,9 @@ impl App {
                     }
                     // Поверхность устарела (свёрнутое окно, смена режима) — пересоздать.
                     Err(wgpu::SurfaceError::Lost | wgpu::SurfaceError::Outdated) => {
-                        state.surface.configure(&state.renderer.device, &state.config);
+                        if let Some(surface) = &state.surface {
+                            surface.configure(&state.renderer.device, &state.config);
+                        }
                         state.renderer.flush();
                     }
                     Err(e) => {
@@ -3549,8 +3735,8 @@ impl App {
                     );
                     self.worst_frame = 0.0;
                     let title_started = Instant::now();
-                    let title_ms = if state.window.fullscreen().is_none() {
-                        state.window.set_title(&line);
+                    let title_ms = if let Some(window) = state.window.as_ref().filter(|w| w.fullscreen().is_none()) {
+                        window.set_title(&line);
                         title_started.elapsed().as_secs_f64() * 1000.0
                     } else {
                         0.0
@@ -3728,8 +3914,8 @@ fn splash_load(game: &Game, state: &mut State, menu: Option<&ui::menu::Menu>, ma
     let Some(splash) = ui::splash::Splash::new(game, map, num, main_menu) else { return load(&mut state.renderer) };
     let (device, queue) = (state.renderer.device.clone(), state.renderer.queue.clone());
     let mut screen = ui::splash::Screen::new(splash, &device, &queue, state.config.format);
-    screen.present(&state.surface);
-    let surface = &state.surface;
+    let surface = state.surface.as_ref().expect("поверхность");
+    screen.present(surface);
     let renderer = &mut state.renderer;
     loading::scope(&mut |p, s| screen.put(surface, p, s), || load(renderer))
 }

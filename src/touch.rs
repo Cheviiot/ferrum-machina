@@ -208,6 +208,9 @@ pub struct Touch {
     /// Касание-обзор камеры (перетаскивание по свободному месту экрана): номер касания и прошлая точка в пикселях окна.
     pub camera_id: Option<u64>,
     pub camera_last: (f32, f32),
+    /// Палец на кнопке ОГОНЬ: пока держит, ведение пальца поворачивает камеру/прицел (два пальца на экране:
+    /// второй на стике). Номер касания и прошлая точка в пикселях окна.
+    pub aim_touch: Option<(u64, (f32, f32))>,
     /// Какие удерживаемые импульсы сейчас нажаты нашими кнопками/стиком.
     held: Vec<&'static str>,
     last_space: (f32, f32),
@@ -234,6 +237,7 @@ impl Touch {
             cine_down: None,
             camera_id: None,
             camera_last: (0.0, 0.0),
+            aim_touch: None,
             held: Vec::new(),
             last_space: (0.0, 0.0),
             font: None,
@@ -255,6 +259,7 @@ impl Touch {
         self.buttons.clear();
         self.held.clear();
         self.camera_id = None;
+        self.aim_touch = None;
     }
 
     /// Снять удерживаемые импульсы без разбора очереди событий (безопасно внутри заимствования состояния).
@@ -269,6 +274,7 @@ impl Touch {
         self.drive_steer = 0.0;
         self.buttons.clear();
         self.camera_id = None;
+        self.aim_touch = None;
         had
     }
 
@@ -566,5 +572,21 @@ mod tests {
         assert_eq!(Touch::tap_impulse(Button::Camera), None);
         assert_eq!(Touch::tap_impulse(Button::Map), Some("IM_UI_MAP"));
         assert_eq!(Touch::tap_impulse(Button::Fire), None);
+    }
+
+    #[test]
+    fn cancel_clears_fire_aim_touch() {
+        let mut t = Touch::new();
+        t.buttons.push((7, Button::Fire));
+        t.aim_touch = Some((7, (100.0, 100.0)));
+        t.stick_id = Some(3);
+        let mut imp = Impulses::new(&crate::input::Bindings::default());
+        t.held.push("IM_CAR_FIRE_ALL");
+        imp.set_impulse("IM_CAR_FIRE_ALL", true, 0);
+        assert!(t.cancel_into(&mut imp, 0));
+        assert!(t.aim_touch.is_none());
+        assert!(t.buttons.is_empty());
+        assert!(t.stick_id.is_none());
+        assert!(!imp.peek("IM_CAR_FIRE_ALL"));
     }
 }
