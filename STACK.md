@@ -42,7 +42,7 @@ Android NDK r27+ (clang для C-зависимостей: Lua, Oboe, MojoShader
 
 ```sh
 rustup target add aarch64-linux-android
-export ANDROID_NDK_HOME=$HOME/Project/Games/android-ndk/android-ndk-r27c   # или $HOME/Android/Sdk/ndk/...
+export ANDROID_NDK_HOME=$PWD/target/local/android-ndk/android-ndk-r27c   # или $HOME/Android/Sdk/ndk/...
 tools/android/build-lib.sh fast            # cargo build --lib + копия в android/app/src/main/jniLibs/arm64-v8a/
 # → target/android/aarch64-linux-android/fast/libferrum_machina.so (ELF 64-bit ARM aarch64)
 
@@ -99,8 +99,8 @@ gradle -p android assembleDebug
     `JAVA_HOME=target/local/android-build-tools/jdk ANDROID_HOME=target/local/android-build-tools/sdk
     GRADLE_USER_HOME=target/local/gradle-home target/local/android-build-tools/gradle-8.9/bin/gradle -p android
     assembleDebug -PgameAssetsDir=target/local/android-assets`.
-  - Все рабочие артефакты (данные ComRem, assets, тулзы, APK) держим в `target/local/`, а не в родительских
-    папках: `target/local/{hta-comrem,android-assets,android-build-tools,gradle-home,comrem-dl,ferrum-machina-android-full.apk}`.
+  - Все рабочие артефакты (данные игры/ComRem, NDK, assets, тулзы, APK) держим в `target/local/`, а не в
+    родительских папках: `target/local/{hta-test,hta-comrem,android-ndk,android-assets,android-build-tools,gradle-home,comrem-dl,ferrum-machina-android-full.apk}`.
 - Рендер: Vulkan (RADV Phoenix через ARM-трансляцию), ~30 мс/кадр на эмуляторе; блум и прибой загружаются.
 - Не проверено на Android: звук на слух, буфер обмена JNI, видео (на Android нет `ffmpeg` CLI — ролики
   пропускаются, задача 607), реальное устройство (Mali/Adreno), моды (SDP, Absque Nota, Booster Mod и др.,
