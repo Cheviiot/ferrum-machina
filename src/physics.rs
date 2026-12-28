@@ -412,6 +412,21 @@ fn breakable_shapes(model: Option<&gam::Model>, scale: Vec3, half: Vec3) -> (Vec
     }
 }
 
+/// Формы столкновений твёрдой модели: тримеш (`collision`) и геомы (`geoms`) с их местом относительно модели.
+/// От экземпляра не зависят (масштаб запекается в вершины/размеры), поэтому годятся для повторного использования.
+fn model_solid_shapes(model: &gam::Model, scale: Vec3) -> Vec<(SharedShape, Isometry3<f32>)> {
+    let mut shapes = Vec::new();
+    if let Some(mesh) = &model.collision {
+        // Масштаб экземпляра запекается в вершины: у коллайдера своего масштаба нет.
+        let points: Vec<_> = mesh.points.iter().map(|v| Point3::new(v[0] * scale.x, v[1] * scale.y, v[2] * scale.z)).collect();
+        let triangles: Vec<_> = mesh.triangles.iter().map(|t| t.map(u32::from)).collect();
+        let flags = solid_mesh_flags(&points, &triangles);
+        shapes.push((SharedShape::trimesh_with_flags(points, triangles, flags), iso(Vec3::ZERO, Quat::IDENTITY)));
+    }
+    shapes.extend(geom_shapes(model, scale));
+    shapes
+}
+
 fn geom_shapes(model: &gam::Model, scale: Vec3) -> Vec<(SharedShape, Isometry3<f32>)> {
     model
         .geoms
@@ -906,22 +921,12 @@ impl Physics {
     fn add_model_solid(&mut self, model: &gam::Model, pos: Vec3, rot: Quat, scale: Vec3, index: Option<usize>) -> usize {
         let place = iso(pos, rot);
         let mut count = 0;
-        let insert = |this: &mut Self, collider: ColliderBuilder| {
-            let handle = this.colliders.insert_with_parent(collider.mass_properties(NO_MASS), this.world_body, &mut this.bodies);
+        for (shape, local) in model_solid_shapes(model, scale) {
+            let collider = ColliderBuilder::new(shape).position(place * local).friction(0.8).mass_properties(NO_MASS);
+            let handle = self.colliders.insert_with_parent(collider, self.world_body, &mut self.bodies);
             if let Some(index) = index {
-                this.solid_colliders.insert(handle, index);
+                self.solid_colliders.insert(handle, index);
             }
-        };
-        if let Some(mesh) = &model.collision {
-            // Масштаб экземпляра запекается в вершины: у коллайдера своего масштаба нет.
-            let points: Vec<_> = mesh.points.iter().map(|v| Point3::new(v[0] * scale.x, v[1] * scale.y, v[2] * scale.z)).collect();
-            let triangles: Vec<_> = mesh.triangles.iter().map(|t| t.map(u32::from)).collect();
-            let flags = solid_mesh_flags(&points, &triangles);
-            insert(self, ColliderBuilder::trimesh_with_flags(points, triangles, flags).position(place).friction(0.8));
-            count += 1;
-        }
-        for (shape, local) in geom_shapes(model, scale) {
-            insert(self, ColliderBuilder::new(shape).position(place * local).friction(0.8));
             count += 1;
         }
         count
@@ -1001,15 +1006,28 @@ impl Physics {
         self.add_pass_walls(level);
         self.load_soil(game, level);
         let mut models: HashMap<&str, Option<gam::Model>> = HashMap::new();
+        // Формы столкновений модели (тримеш + геомы) от экземпляра не зависят: строим один раз на (модель, масштаб),
+        // остальные экземпляры вставляют тот же `SharedShape` (ссылка). На r1m1 2386 твёрдых тел из ~сотни моделей —
+        // прежде тримеш и его дерево строились заново на каждый куст и забор (~0,3 с на Android).
+        let mut shapes: HashMap<(&str, [u32; 3]), Vec<(SharedShape, Isometry3<f32>)>> = HashMap::new();
         let mut count = 0;
         for (index, p) in level.placements.iter().enumerate().filter(|(_, p)| p.solid) {
             let model = models.entry(p.model.as_str()).or_insert_with(|| game.model_file(&p.model).and_then(|f| gam::Model::load(&f).ok()));
             let Some(model) = model else { continue };
-            count += self.add_model_solid(model, p.pos, p.rot, p.scale, Some(index));
+            let key = (p.model.as_str(), p.scale.to_array().map(f32::to_bits));
+            let list = shapes.entry(key).or_insert_with(|| model_solid_shapes(model, p.scale));
+            let place = iso(p.pos, p.rot);
+            let mut added = Vec::with_capacity(list.len());
+            for (shape, local) in list.iter() {
+                let collider = ColliderBuilder::new(shape.clone()).position(place * *local).friction(0.8).mass_properties(NO_MASS);
+                let handle = self.colliders.insert_with_parent(collider, self.world_body, &mut self.bodies);
+                self.solid_colliders.insert(handle, index);
+                added.push(handle);
+                count += 1;
+            }
             // Модель города: машину на неё ставят по слоям (`TownPrototypeInfo`: по умолчанию 2).
             if !p.prototype.is_empty() && game.prototype_attr(&p.prototype, "Class") == Some("Town") {
                 let layers = game.prototype_attr(&p.prototype, "NumCollisionLayersBelowVehicle").and_then(|v| v.trim().parse().ok()).unwrap_or(2);
-                let added: Vec<ColliderHandle> = self.solid_colliders.iter().filter(|(_, &i)| i == index).map(|(&c, _)| c).collect();
                 for c in added {
                     self.town_layers.insert(c, layers);
                 }
@@ -3518,6 +3536,24 @@ impl Physics {
         let iso = b.body.filter(|_| !b.removed).map_or(b.place, |body| *self.bodies[body].position());
         let (t, q) = (iso.translation.vector, iso.rotation.coords);
         Some(Mat4::from_rotation_translation(Quat::from_xyzw(q.x, q.y, q.z, q.w), Vec3::new(t.x, t.y, t.z)))
+    }
+
+    /// Ломаемые, севшие на землю при постановке (`grounded`), со своим местом в мире — одним проходом по списку
+    /// (прежде для каждого искали его в `breakables` линейно). Модель ставится по этому месту после загрузки карты.
+    pub fn grounded_breakable_places(&self) -> Vec<(usize, Mat4)> {
+        if self.grounded.is_empty() {
+            return Vec::new();
+        }
+        let want: std::collections::HashSet<usize> = self.grounded.iter().copied().collect();
+        self.breakables
+            .iter()
+            .filter(|b| want.contains(&b.placement))
+            .map(|b| {
+                let iso = b.body.filter(|_| !b.removed).map_or(b.place, |body| *self.bodies[body].position());
+                let (t, q) = (iso.translation.vector, iso.rotation.coords);
+                (b.placement, Mat4::from_rotation_translation(Quat::from_xyzw(q.x, q.y, q.z, q.w), Vec3::new(t.x, t.y, t.z)))
+            })
+            .collect()
     }
 
     /// Тело сорванного ломаемого объекта расстановки (к нему цепляется оборванный провод).

@@ -259,7 +259,7 @@ impl LevelInfos {
         let path = |p: &str| root.join(p.trim().replace('\\', "/"));
         let mut m = LevelInfos { radius: config.get("minimapvisibilityradius").and_then(|v| v.trim().parse().ok()).unwrap_or(512), names_enabled: true, ..Default::default() };
         let file = config.get("pathtolevelinfo").map(String::as_str).unwrap_or("data\\if\\diz\\levelinfo.xml");
-        if let Ok(doc) = xml::load(&path(file)) {
+        if let Ok(doc) = xml::load_shared(&path(file)) {
             for n in doc.children_named("LevelInfo") {
                 let (Some(name), Some(f)) = (n.attr("name").filter(|v| !v.is_empty()), n.attr("file").filter(|v| !v.is_empty())) else { continue };
                 let image = |a: &str| n.attr(a).map(str::trim).filter(|v| !v.is_empty()).map(path);
@@ -277,7 +277,7 @@ impl LevelInfos {
         }
         // `LoadLevelSizeFromXml`: `LEVELNAME` и `LEVELSIZE` из `.ssl` (ини в XML).
         for l in &m.levels {
-            let Ok(ini) = xml::load(&path(&l.file)) else { continue };
+            let Ok(ini) = xml::load_shared(&path(&l.file)) else { continue };
             let key = |k: &str| ini.children_named("Section").filter(|s| s.attr("name") == Some("LEVEL")).flat_map(|s| s.children_named("Key")).find(|e| e.attr("name") == Some(k)).map(|e| e.text.trim().to_string());
             if let (Some(name), Some(size)) = (key("LEVELNAME"), key("LEVELSIZE").and_then(|v| v.parse::<i32>().ok())) {
                 m.sizes.entry(name).or_insert(size as f32 * 128.0);
@@ -622,7 +622,7 @@ fn full_names(path: &Path) -> HashMap<String, String> {
         }
     }
     let mut out = HashMap::new();
-    if let Ok(doc) = xml::load(path) {
+    if let Ok(doc) = xml::load_shared(path) {
         walk(&doc, &mut out);
     }
     out
@@ -631,12 +631,12 @@ fn full_names(path: &Path) -> HashMap<String, String> {
 /// Файл иконки интерфейса по имени (`GetIcoByName(name, 0)`) — из общих списков `uiicons.xml`.
 fn icon_file(root: &Path, config: &HashMap<String, String>, id: &str) -> Option<PathBuf> {
     let list = config.get("pathtouiicons").map(String::as_str).unwrap_or("data\\if\\ico_hd\\uiicons.xml");
-    let doc = xml::load(&root.join(list.replace('\\', "/"))).ok()?;
+    let doc = xml::load_shared(&root.join(list.replace('\\', "/"))).ok()?;
     // Как `ObjectsIcons`: имя с учётом регистра, повтор заменяет прежнюю; без точного — без учёта регистра.
     let (mut exact, mut loose) = (None, None);
     for item in doc.children_named("Item").filter(|i| i.attr("loadType") != Some("AT_LEVEL_START")) {
         let Some(file) = item.attr("file") else { continue };
-        let Ok(icons) = xml::load(&root.join(file.replace('\\', "/"))) else { continue };
+        let Ok(icons) = xml::load_shared(&root.join(file.replace('\\', "/"))) else { continue };
         for i in icons.children_named("Item") {
             let (Some(v), Some(f)) = (i.attr("id"), i.attr("file")) else { continue };
             let path = root.join(f.trim().replace('\\', "/"));

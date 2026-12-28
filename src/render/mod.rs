@@ -1396,16 +1396,23 @@ pub(crate) fn cached_shader_module(device: &wgpu::Device, wgsl: String) -> wgpu:
     use std::collections::HashMap;
     use std::sync::Mutex;
     static CACHE: Mutex<Option<(wgpu::Device, HashMap<String, wgpu::ShaderModule>)>> = Mutex::new(None);
-    let mut guard = CACHE.lock().unwrap_or_else(|e| e.into_inner());
-    if guard.as_ref().is_none_or(|(d, _)| d != device) {
-        *guard = Some((device.clone(), HashMap::new()));
+    {
+        let mut guard = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.as_ref().is_none_or(|(d, _)| d != device) {
+            *guard = Some((device.clone(), HashMap::new()));
+        }
+        if let Some(m) = guard.as_ref().and_then(|(_, map)| map.get(&wgsl)) {
+            return m.clone();
+        }
     }
-    let (_, map) = guard.as_mut().expect("кэш шейдеров");
-    if let Some(m) = map.get(&wgsl) {
-        return m.clone();
-    }
+    // Создание модуля (разбор WGSL в Naga) — вне блокировки: параллельные потоки компилируют разные шейдеры разом.
     let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: None, source: wgpu::ShaderSource::Wgsl(wgsl.clone().into()) });
-    map.insert(wgsl, module.clone());
+    let mut guard = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((d, map)) = guard.as_mut() {
+        if d == device {
+            map.entry(wgsl).or_insert(module.clone());
+        }
+    }
     module
 }
 
@@ -1572,7 +1579,7 @@ struct MaterialFactory<'a> {
     layout: &'a wgpu::BindGroupLayout,
     repeat: &'a wgpu::Sampler,
     clamp: &'a wgpu::Sampler,
-    textures: &'a mut TextureCache,
+    textures: &'a TextureCache,
     /// Модель логотипов (`data/models/Logos/Logos.gam`): один скин, материал — логотип.
     logos: Option<&'a gam::Model>,
 }
@@ -1594,7 +1601,7 @@ impl MaterialFactory<'_> {
         MaterialBind::new(self.device, self.layout, self.repeat, self.clamp, views, buffer, clamp, (self.grass.view.clone(), self.grass.rect.clone()))
     }
 
-    fn texture(&mut self, path: Option<&Path>, stats: &mut Stats) -> (wgpu::TextureView, bool) {
+    fn texture(&self, path: Option<&Path>, stats: &mut Stats) -> (wgpu::TextureView, bool) {
         match path {
             Some(p) => self.textures.get(self.device, self.queue, p, stats),
             None => (self.textures.white.clone(), false),
@@ -1602,19 +1609,19 @@ impl MaterialFactory<'_> {
     }
 
     /// Меши и материалы модели в видеопамяти (нулевой скин, вариант мешей по умолчанию).
-    fn model(&mut self, model: &gam::Model, skin: usize, shading: Shading, stats: &mut Stats) -> Option<(Vec<MeshGpu>, Vec<MaterialGpu>)> {
+    fn model(&self, model: &gam::Model, skin: usize, shading: Shading, stats: &mut Stats) -> Option<(Vec<MeshGpu>, Vec<MaterialGpu>)> {
         self.model_cfg(model, skin, 0, shading, stats)
     }
 
     /// То же с конфигурацией мешей (`Configuration`).
-    fn model_cfg(&mut self, model: &gam::Model, skin: usize, cfg: usize, shading: Shading, stats: &mut Stats) -> Option<(Vec<MeshGpu>, Vec<MaterialGpu>)> {
+    fn model_cfg(&self, model: &gam::Model, skin: usize, cfg: usize, shading: Shading, stats: &mut Stats) -> Option<(Vec<MeshGpu>, Vec<MaterialGpu>)> {
         let (materials, logo) = self.skin_materials(model, skin, shading, stats)?;
         let meshes = self.cfg_meshes(model, cfg, &materials, logo, &mut Vec::new());
         Some((meshes, materials))
     }
 
     /// Материалы скина модели (последним — логотип, если у модели есть его меши) и номер материала логотипа.
-    fn skin_materials(&mut self, model: &gam::Model, skin: usize, shading: Shading, stats: &mut Stats) -> Option<(Vec<MaterialGpu>, usize)> {
+    fn skin_materials(&self, model: &gam::Model, skin: usize, shading: Shading, stats: &mut Stats) -> Option<(Vec<MaterialGpu>, usize)> {
         // Скин больше последнего — последний (`SgAnimatedModelNode::SetProperty(PROP_DM_SKIN)`).
         let skin = model.skins.get(skin.min(model.skins.len().saturating_sub(1)))?;
         let mut materials = Vec::with_capacity(skin.len() + 1);
@@ -1634,7 +1641,7 @@ impl MaterialFactory<'_> {
 
     /// Меши варианта `cfg` (`Configuration`). Буферы исходных мешей берутся из `buffers` (по номеру меша модели) и
     /// заводятся там, где их нет: варианты повреждений одной модели делят их, как экземпляры одного ключа кэша (№240).
-    fn cfg_meshes(&mut self, model: &gam::Model, cfg: usize, materials: &[MaterialGpu], logo: usize, buffers: &mut Vec<Option<(wgpu::Buffer, wgpu::Buffer)>>) -> Vec<MeshGpu> {
+    fn cfg_meshes(&self, model: &gam::Model, cfg: usize, materials: &[MaterialGpu], logo: usize, buffers: &mut Vec<Option<(wgpu::Buffer, wgpu::Buffer)>>) -> Vec<MeshGpu> {
         buffers.resize(model.meshes.len(), None);
         let visible = model.visible_cfg(cfg);
         model
@@ -1656,14 +1663,14 @@ impl MaterialFactory<'_> {
     }
 
     /// Материал модели в видеопамяти: диффуз, у `Skinned` — детали и карта параметров, флаги шейдера.
-    fn material(&mut self, model: &gam::Model, mat: &gam::Material, shading: Shading, stats: &mut Stats) -> MaterialGpu {
+    fn material(&self, model: &gam::Model, mat: &gam::Material, shading: Shading, stats: &mut Stats) -> MaterialGpu {
         {
             let shader = mat.shader.to_ascii_lowercase();
             let path = mat.diffuse_texture().map(|f| self.game.texture_path(&model.dir, f));
             let (view, has_alpha) = self.texture(path.as_deref(), stats);
             // Шейдер Skinned (машины): краска, поверх неё детали, затенение из карты параметров.
             let skinned = shader == "skinned" && matches!(shading, Shading::Lit);
-            let layer = |factory: &mut Self, kind: u32, stats: &mut Stats| {
+            let layer = |factory: &Self, kind: u32, stats: &mut Stats| {
                 let path = mat.texture(kind).map(|f| factory.game.texture_path(&model.dir, f));
                 factory.texture(path.as_deref(), stats).0
             };
@@ -1783,6 +1790,10 @@ impl MaterialFactory<'_> {
             }
         }
     }
+}
+
+fn join_thread<T>(h: std::thread::ScopedJoinHandle<'_, T>, what: &str) -> T {
+    h.join().unwrap_or_else(|_| std::panic::resume_unwind(Box::new(format!("поток {what}"))))
 }
 
 impl Renderer {
@@ -2003,44 +2014,12 @@ impl Renderer {
             }
         };
         let samples = graphics.samples();
-        let ssr = ssr::SsrPass::new(&device, samples);
-        let ao = ao::AoPass::new(&device, samples);
-        let mut light_pass = lights::LightPass::new(&device, &queue, game, Some(&game.root.join("data/maps").join(&level.name)), &cascade_layout);
-        // Облака неба: текстура купола и карта плотности для теней от облаков (`cloudshadow.rs`); без облаков — белая
-        // (тени от облаков тогда выключены силой 0).
-        let clouds_tex = level.clouds.as_deref().map(|path| (path, dds::load(path)));
-        let mut cloud_cache = CloudCache::new();
-        // Объёмные облака (№226) включаются в первом кадре по опциям (`set_vol_clouds`): карта сперва — плотность теней.
-        let cloud_map = match &clouds_tex {
-            Some((path, Ok(tex))) => cloud_map(&device, &queue, &mut cloud_cache, path, Some(tex), None, false).map_or_else(|| white.clone(), |m| m.0),
-            _ => white.clone(),
-        };
-        let cloud_maps = (cloud_map.clone(), cloud_map);
-        let cloud_paths = (level.clouds.clone(), level.clouds.clone());
-        let vclouds = vclouds::VClouds::new(&device, &queue, &globals_layout);
-        let froxel = froxel::Froxel::new(&device, &globals_layout);
-
-        // --- Небо ---
+        let filtering = graphics.filtering;
+        // Разметки групп привязки — заранее: нужны и проходам в потоках, и сборке кадра.
         let sky_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("sky"),
             entries: &[texture_entry(0, wgpu::TextureViewDimension::D2, float), sampler_entry(1), texture_entry(2, wgpu::TextureViewDimension::D2, float), texture_entry(3, wgpu::TextureViewDimension::D2Array, float), texture_entry(4, wgpu::TextureViewDimension::D2, float)],
         });
-        let mut clouds_view = None;
-        let sky = clouds_tex.and_then(|(_, loaded)| match loaded {
-            Ok(tex) => {
-                let view = upload_texture(&device, &queue, &tex);
-                let bind = sky_bind_group(&device, &sky_layout, &view, &view, vclouds.view(), froxel.sky_air_view());
-                clouds_view = Some(view);
-                let (vertices, indices) = sky_dome(level);
-                Some((bind, vertex_buffer(&device, &vertices), index_buffer(&device, &indices), indices.len() as u32))
-            }
-            Err(e) => {
-                eprintln!("облака: {e:#}");
-                None
-            }
-        });
-
-        // --- Ландшафт ---
         let terrain_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("terrain"),
             entries: &[
@@ -2050,28 +2029,6 @@ impl Renderer {
                 texture_entry(3, wgpu::TextureViewDimension::D2, wgpu::TextureSampleType::Float { filterable: false }),
             ],
         });
-        // Заставка: текстуры ландшафта — ещё часть загрузки карты (`LoadingDots`).
-        crate::loading::put(60, "LoadingDots");
-        let tile_index = tile_index_texture(&device, &queue, level);
-        let heights = height_texture(&device, &queue, level);
-        let puddle_basins = puddle_basin_texture(&device, &queue, game, level);
-        let tile_array = tile_array_texture(&device, &queue, game, level, &mut stats);
-        let ray = raytrace::supported(&device).then(|| raytrace::RayTrace::new(&device, &queue, [tile_index.clone(), tile_array.clone()]));
-        let rt_reflections = graphics.ray_traced() && ray.is_some();
-        crate::loading::put(100, "LoadingDots");
-        let terrain_bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("terrain"),
-            layout: &terrain_layout,
-            entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&tile_index) },
-                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&tile_array) },
-                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&world_sampler(&device, wgpu::AddressMode::Repeat, graphics.filtering)) },
-                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&heights) },
-            ],
-        });
-        let (terrain_vertices, terrain_indices, terrain_chunks) = terrain_mesh(&device, level);
-
-        // --- Модели, дороги, трава: один шейдер, разные режимы ---
         let material_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("material"),
             entries: &[
@@ -2086,58 +2043,168 @@ impl Renderer {
                 uniform_entry(8),
             ],
         });
-        let (shadow_pipeline, shadow_thin_pipeline, shadow_depth_pipeline) = {
-            let module = crate::render::cached_shader_module(&device, format!("{}\n{}", crate::render::wgsl::GRASSPRESS, crate::render::wgsl::SHADOW));
-            let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: Some("shadow"),
-                bind_group_layouts: &[&cascade_layout, &material_layout],
-                push_constant_ranges: &[],
-            });
-            // Тексель карты теней в координатах отсечения каскада (орто, −1…1) — расширение тонких.
-            let constants: HashMap<String, f64> = [("TEXEL".to_string(), 2.0 / f64::from(shadow_size))].into_iter().collect();
-            let pipeline = |label, entry| device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some(label),
-                layout: Some(&layout),
-                vertex: wgpu::VertexState { module: &module, entry_point: Some(entry), buffers: &MODEL_BUFFERS, compilation_options: wgpu::PipelineCompilationOptions { constants: &constants, ..Default::default() } },
-                fragment: Some(wgpu::FragmentState { module: &module, entry_point: Some("fs"), targets: &[], compilation_options: Default::default() }),
-                // Без отсечения граней: листва и тонкие стенки отбрасывают тень обеими сторонами.
-                primitive: wgpu::PrimitiveState { front_face: wgpu::FrontFace::Cw, cull_mode: None, ..Default::default() },
-                depth_stencil: Some(wgpu::DepthStencilState {
-                    format: DEPTH_FORMAT,
-                    depth_write_enabled: true,
-                    depth_compare: wgpu::CompareFunction::LessEqual,
-                    stencil: Default::default(),
-                    // Сдвиг от источника света, растущий с наклоном поверхности: против ряби на освещённых гранях.
-                    bias: wgpu::DepthBiasState { constant: 2, slope_scale: 2.5, clamp: 0.0 },
-                }),
-                multisample: Default::default(),
-                multiview: None,
-                cache: None,
-            });
-            // Непрозрачные (№146) — только глубина: без фрагментного шейдера и без материала — ни выборки текстуры на
-            // видеокарте, ни смены группы материала на каждый меш у процессора.
-            let depth_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("shadow depth"), bind_group_layouts: &[&cascade_layout], push_constant_ranges: &[] });
-            let depth = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some("shadow depth"),
-                layout: Some(&depth_layout),
-                vertex: wgpu::VertexState { module: &module, entry_point: Some("vs"), buffers: &MODEL_BUFFERS, compilation_options: Default::default() },
-                fragment: None,
-                primitive: wgpu::PrimitiveState { front_face: wgpu::FrontFace::Cw, cull_mode: None, ..Default::default() },
-                depth_stencil: Some(wgpu::DepthStencilState {
-                    format: DEPTH_FORMAT,
-                    depth_write_enabled: true,
-                    depth_compare: wgpu::CompareFunction::LessEqual,
-                    stencil: Default::default(),
-                    bias: wgpu::DepthBiasState { constant: 2, slope_scale: 2.5, clamp: 0.0 },
-                }),
-                multisample: Default::default(),
-                multiview: None,
-                cache: None,
-            });
-            (pipeline("shadow", "vs_mat"), pipeline("shadow thin", "vs_thin"), depth)
+        // Облака неба: текстура купола и карта плотности для теней от облаков (`cloudshadow.rs`); без облаков — белая
+        // (тени от облаков тогда выключены силой 0).
+        let clouds_tex = level.clouds.as_deref().map(|path| (path, dds::load(path)));
+        let mut cloud_cache = CloudCache::new();
+        // Объёмные облака (№226) включаются в первом кадре по опциям (`set_vol_clouds`): карта сперва — плотность теней.
+        let cloud_map = match &clouds_tex {
+            Some((path, Ok(tex))) => cloud_map(&device, &queue, &mut cloud_cache, path, Some(tex), None, false).map_or_else(|| white.clone(), |m| m.0),
+            _ => white.clone(),
         };
-        let ScenePipelines { sky: sky_pipeline, stars: stars_pipeline, terrain: terrain_pipeline, model: model_pipeline, model_two_sided: model_pipeline_two_sided, opaque_model, foliage_model, grass: grass_pipeline, road: road_pipeline, road_underlay: road_underlay_pipeline, tracer: tracer_pipeline } =
-            scene_pipelines(&device, SCENE_FORMAT, samples, &SceneLayouts { globals: &globals_layout, sky: &sky_layout, terrain: &terrain_layout, material: &material_layout }, rt_reflections);
+        let cloud_maps = (cloud_map.clone(), cloud_map);
+        let cloud_paths = (level.clouds.clone(), level.clouds.clone());
+        let rt_supported = raytrace::supported(&device);
+        let rt_reflections = graphics.ray_traced() && rt_supported;
+        let map_dir = game.root.join("data/maps").join(&level.name);
+        let scene_layouts = SceneLayouts { globals: &globals_layout, sky: &sky_layout, terrain: &terrain_layout, material: &material_layout };
+        // Заставка: текстуры ландшафта — ещё часть загрузки карты (`LoadingDots`).
+        crate::loading::put(60, "LoadingDots");
+
+        // Независимые проходы, конвейеры, текстуры ландшафта и логотипы — параллельно: на Android это ~2,2 с работы
+        // одного потока в первой загрузке (создание шейдерных модулей/конвейеров и декодирование текстур), но задачи
+        // друг от друга не зависят. Задач больше, чем ядер: тяжёлые (SSR, тени, сцена, частицы, вода) не ждут друг друга.
+        let (ssr, ao, froxel, vclouds, god_rays, contour, mut light_pass, post_pass, film, grade, ui, terrain_shadow, water_reflection, water, refraction, env_cube, (shadow_pipeline, shadow_thin_pipeline, shadow_depth_pipeline), ScenePipelines { sky: sky_pipeline, stars: stars_pipeline, terrain: terrain_pipeline, model: model_pipeline, model_two_sided: model_pipeline_two_sided, opaque_model, foliage_model, grass: grass_pipeline, road: road_pipeline, road_underlay: road_underlay_pipeline, tracer: tracer_pipeline }, mut particle_pass, tile_index, heights, terrain_vertices, terrain_indices, terrain_chunks, puddle_basins, tile_array, ray, missing_tex, logos, belong_logos) = std::thread::scope(|scope| {
+            let h_ssr = scope.spawn(|| (ssr::SsrPass::new(&device, samples), ao::AoPass::new(&device, samples)));
+            let h_skyfx = scope.spawn(|| (
+                froxel::Froxel::new(&device, &globals_layout),
+                vclouds::VClouds::new(&device, &queue, &globals_layout),
+                godrays::GodRays::new(&device, SCENE_FORMAT, &globals_layout, samples),
+                contour::ContourPass::new(&device, SCENE_FORMAT, &globals_layout, &MODEL_BUFFERS, (width, height), samples),
+            ));
+            let h_light = scope.spawn(|| (
+                lights::LightPass::new(&device, &queue, game, Some(&map_dir), &cascade_layout),
+                post::PostPass::new(&device, SCENE_FORMAT, width, height, game),
+                film::FilmPass::new(&device, &queue, SCENE_FORMAT, &game.root, width, height),
+                grade::GradePass::new(&device, format, width, height),
+                ui::UiPass::new(&device, &queue, format),
+                terrainshadow::TerrainShadow::new(&device, &queue, level),
+            ));
+            let h_water = scope.spawn(|| {
+                let refraction = refraction::Refraction::new(&device, samples);
+                let planar = planar::Planar::new(&device, format, &scene_layouts);
+                let water = water::WaterPass::new(&device, &queue, SCENE_FORMAT, &globals_layout, (samples, rt_reflections), game, level, &planar.view, &refraction);
+                (planar, water, refraction)
+            });
+            let h_envcube = scope.spawn(|| envcube::EnvCube::new(&device, format, &scene_layouts));
+            let h_shadow = scope.spawn(|| {
+                let module = crate::render::cached_shader_module(&device, format!("{}\n{}", crate::render::wgsl::GRASSPRESS, crate::render::wgsl::SHADOW));
+                let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                    label: Some("shadow"),
+                    bind_group_layouts: &[&cascade_layout, &material_layout],
+                    push_constant_ranges: &[],
+                });
+                // Тексель карты теней в координатах отсечения каскада (орто, −1…1) — расширение тонких.
+                let constants: HashMap<String, f64> = [("TEXEL".to_string(), 2.0 / f64::from(shadow_size))].into_iter().collect();
+                let pipeline = |label, entry| device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                    label: Some(label),
+                    layout: Some(&layout),
+                    vertex: wgpu::VertexState { module: &module, entry_point: Some(entry), buffers: &MODEL_BUFFERS, compilation_options: wgpu::PipelineCompilationOptions { constants: &constants, ..Default::default() } },
+                    fragment: Some(wgpu::FragmentState { module: &module, entry_point: Some("fs"), targets: &[], compilation_options: Default::default() }),
+                    // Без отсечения граней: листва и тонкие стенки отбрасывают тень обеими сторонами.
+                    primitive: wgpu::PrimitiveState { front_face: wgpu::FrontFace::Cw, cull_mode: None, ..Default::default() },
+                    depth_stencil: Some(wgpu::DepthStencilState {
+                        format: DEPTH_FORMAT,
+                        depth_write_enabled: true,
+                        depth_compare: wgpu::CompareFunction::LessEqual,
+                        stencil: Default::default(),
+                        // Сдвиг от источника света, растущий с наклоном поверхности: против ряби на освещённых гранях.
+                        bias: wgpu::DepthBiasState { constant: 2, slope_scale: 2.5, clamp: 0.0 },
+                    }),
+                    multisample: Default::default(),
+                    multiview: None,
+                    cache: None,
+                });
+                // Непрозрачные (№146) — только глубина: без фрагментного шейдера и без материала — ни выборки текстуры на
+                // видеокарте, ни смены группы материала на каждый меш у процессора.
+                let depth_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("shadow depth"), bind_group_layouts: &[&cascade_layout], push_constant_ranges: &[] });
+                let depth = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                    label: Some("shadow depth"),
+                    layout: Some(&depth_layout),
+                    vertex: wgpu::VertexState { module: &module, entry_point: Some("vs"), buffers: &MODEL_BUFFERS, compilation_options: Default::default() },
+                    fragment: None,
+                    primitive: wgpu::PrimitiveState { front_face: wgpu::FrontFace::Cw, cull_mode: None, ..Default::default() },
+                    depth_stencil: Some(wgpu::DepthStencilState {
+                        format: DEPTH_FORMAT,
+                        depth_write_enabled: true,
+                        depth_compare: wgpu::CompareFunction::LessEqual,
+                        stencil: Default::default(),
+                        bias: wgpu::DepthBiasState { constant: 2, slope_scale: 2.5, clamp: 0.0 },
+                    }),
+                    multisample: Default::default(),
+                    multiview: None,
+                    cache: None,
+                });
+                (pipeline("shadow", "vs_mat"), pipeline("shadow thin", "vs_thin"), depth)
+            });
+            let h_scene = scope.spawn(|| scene_pipelines(&device, SCENE_FORMAT, samples, &scene_layouts, rt_reflections));
+            let h_particles = scope.spawn(|| particles::ParticlePass::new(&device, &queue, SCENE_FORMAT, &globals_layout, samples));
+            let h_terrain_a = scope.spawn(|| {
+                let tile_index = tile_index_texture(&device, &queue, level);
+                let heights = height_texture(&device, &queue, level);
+                let (terrain_vertices, terrain_indices, terrain_chunks) = terrain_mesh(&device, level);
+                (tile_index, heights, terrain_vertices, terrain_indices, terrain_chunks)
+            });
+            let h_terrain_b = scope.spawn(|| {
+                let puddle_basins = puddle_basin_texture(&device, &queue, game, level);
+                let mut missing = Vec::new();
+                let tile_array = tile_array_texture(&device, &queue, game, level, &mut missing);
+                (puddle_basins, tile_array, missing)
+            });
+            let h_logos = scope.spawn(|| {
+                // Логотипы группировок (`MeshMaterialManager::Init`): модель скинов-логотипов и группировка → логотип.
+                let logos = gam::Model::load(&game.root.join("data/models/Logos/Logos.gam")).ok().map(std::sync::Arc::new);
+                let belong_path = game.config_str("pathToBelongsToLogos").unwrap_or("data\\models\\BelongsToLogos.xml").replace('\\', "/");
+                let belong_logos: HashMap<i32, usize> = crate::formats::xml::load(&game.root.join(belong_path))
+                    .map(|doc| doc.children_named("Belong").filter_map(|b| Some((b.attr("id")?.trim().parse().ok()?, b.attr("logo")?.trim().parse().ok()?))).collect())
+                    .unwrap_or_default();
+                (logos, belong_logos)
+            });
+            let (ssr, ao) = join_thread(h_ssr, "SSR и AO");
+            let (froxel, vclouds, god_rays, contour) = join_thread(h_skyfx, "неба и эффектов");
+            let (light_pass, post_pass, film, grade, ui, terrain_shadow) = join_thread(h_light, "света и постэффектов");
+            let (water_reflection, water, refraction) = join_thread(h_water, "воды");
+            let env_cube = join_thread(h_envcube, "envcube");
+            let shadow = join_thread(h_shadow, "теней");
+            let scene = join_thread(h_scene, "конвейеров сцены");
+            let particle_pass = join_thread(h_particles, "частиц");
+            let (tile_index, heights, terrain_vertices, terrain_indices, terrain_chunks) = join_thread(h_terrain_a, "ландшафта");
+            let (puddle_basins, tile_array, missing_tex) = join_thread(h_terrain_b, "текстур ландшафта");
+            let (logos, belong_logos) = join_thread(h_logos, "логотипов");
+            let ray = rt_supported.then(|| raytrace::RayTrace::new(&device, &queue, [tile_index.clone(), tile_array.clone()]));
+            let ScenePipelines { sky: sky_pipeline, stars: stars_pipeline, terrain: terrain_pipeline, model: model_pipeline, model_two_sided: model_pipeline_two_sided, opaque_model, foliage_model, grass: grass_pipeline, road: road_pipeline, road_underlay: road_underlay_pipeline, tracer: tracer_pipeline } = scene;
+            let (shadow_pipeline, shadow_thin_pipeline, shadow_depth_pipeline) = shadow;
+            (ssr, ao, froxel, vclouds, god_rays, contour, light_pass, post_pass, film, grade, ui, terrain_shadow, water_reflection, water, refraction, env_cube, (shadow_pipeline, shadow_thin_pipeline, shadow_depth_pipeline), ScenePipelines { sky: sky_pipeline, stars: stars_pipeline, terrain: terrain_pipeline, model: model_pipeline, model_two_sided: model_pipeline_two_sided, opaque_model, foliage_model, grass: grass_pipeline, road: road_pipeline, road_underlay: road_underlay_pipeline, tracer: tracer_pipeline }, particle_pass, tile_index, heights, terrain_vertices, terrain_indices, terrain_chunks, puddle_basins, tile_array, ray, missing_tex, logos, belong_logos)
+        });
+        let mut missing_tex = missing_tex;
+        stats.missing_textures.append(&mut missing_tex);
+
+        // --- Небо ---
+        let mut clouds_view = None;
+        let sky = clouds_tex.and_then(|(_, loaded)| match loaded {
+            Ok(tex) => {
+                let view = upload_texture(&device, &queue, &tex);
+                let bind = sky_bind_group(&device, &sky_layout, &view, &view, vclouds.view(), froxel.sky_air_view());
+                clouds_view = Some(view);
+                let (vertices, indices) = sky_dome(level);
+                Some((bind, vertex_buffer(&device, &vertices), index_buffer(&device, &indices), indices.len() as u32))
+            }
+            Err(e) => {
+                eprintln!("облака: {e:#}");
+                None
+            }
+        });
+        crate::loading::put(100, "LoadingDots");
+        let terrain_bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("terrain"),
+            layout: &terrain_layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&tile_index) },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&tile_array) },
+                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&world_sampler(&device, wgpu::AddressMode::Repeat, filtering)) },
+                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&heights) },
+            ],
+        });
 
         let filtering = graphics.filtering;
         let repeat_sampler = world_sampler(&device, wgpu::AddressMode::Repeat, filtering);
@@ -2147,17 +2214,17 @@ impl Renderer {
         let cube = upload_texture(&device, &queue, &black);
         // `Level::Load`: ключ `CUBEMAP` уровня, пусто — `lobbycube.dds`.
         let level_cube = game.resolve(level.keys.get("CUBEMAP").map(|s| s.trim()).filter(|s| !s.is_empty()).unwrap_or("data/models/textures/lobbycube.dds"));
-        let mut textures = TextureCache { map: HashMap::new(), white, flat, cube, cubes: HashMap::new(), level_cube,
-            game_fx: HashMap::new(),
+        let textures = TextureCache {
+            map: std::sync::Mutex::new(HashMap::new()),
+            white,
+            flat,
+            cube,
+            cubes: std::sync::Mutex::new(HashMap::new()),
+            level_cube,
+            game_fx: std::sync::Mutex::new(HashMap::new()),
         };
-        // Логотипы группировок (`MeshMaterialManager::Init`): модель скинов-логотипов и группировка → логотип.
-        let logos = gam::Model::load(&game.root.join("data/models/Logos/Logos.gam")).ok().map(std::sync::Arc::new);
-        let belong_path = game.config_str("pathToBelongsToLogos").unwrap_or("data\\models\\BelongsToLogos.xml").replace('\\', "/");
-        let belong_logos: HashMap<i32, usize> = crate::formats::xml::load(&game.root.join(belong_path))
-            .map(|doc| doc.children_named("Belong").filter_map(|b| Some((b.attr("id")?.trim().parse().ok()?, b.attr("logo")?.trim().parse().ok()?))).collect())
-            .unwrap_or_default();
         let grass_press = grasspress::Press::new(&device);
-        let mut factory = MaterialFactory {
+        let factory = MaterialFactory {
             grass: &grass_press,
             device: &device,
             queue: &queue,
@@ -2165,7 +2232,7 @@ impl Renderer {
             layout: &material_layout,
             repeat: &repeat_sampler,
             clamp: &clamp_sampler,
-            textures: &mut textures,
+            textures: &textures,
             logos: logos.as_deref(),
         };
 
@@ -2192,42 +2259,88 @@ impl Renderer {
         let mut static_keys = Vec::new();
         // Заставка: «Загрузка статических объектов» с ходом по моделям (`SgStaticModelsServer`: `100 * processed / n`).
         let mut counter = crate::loading::Counter::new("Loading+StaticModelsServer", ids.len());
-        for (done, id) in ids.into_iter().enumerate() {
-            counter.at(done);
+        // Модели, скины и материалы статики независимы: чтение GAM, текстуры, буферы мешей и экземпляров идут
+        // параллельно (на Android 0,56–0,64 с одного потока). Порядок `models` — прежний (ids отсортированы).
+        let empty_stats = || Stats { models: 0, instances: 0, road_triangles: 0, grass: 0, textures: 0, missing_textures: Vec::new(), failed_models: Vec::new() };
+        let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).clamp(1, 8).min(ids.len().max(1));
+        let chunk_size = ids.len().div_ceil(threads.max(1));
+        let build = |id: StaticKey<'_>, lstats: &mut Stats| -> Result<Option<(ModelGpu, Vec<u32>, usize)>, String> {
             let instances = &by_model[&id];
-            let Some(path) = game.model_file(id.0) else { continue };
-            let loaded = gam::Model::load(&path).map_err(|e| format!("{e:#}")).and_then(|model| {
-                let radius = model_radius(&model);
-                let m = factory.model_cfg(&model, id.1, id.2, Shading::Lit, &mut stats).ok_or_else(|| "нет скинов".to_string())?;
-                Ok((m, radius, model))
-            });
-            match loaded {
-                Ok(((meshes, materials), radius, model)) => {
-                    let bounds = [Vec3::from(model.bbox_min), Vec3::from(model.bbox_max)];
-                    let model = std::sync::Arc::new(model);
-                    let anim = Animated::new(model.clone(), &meshes).map(Box::new);
-                    let shadow_meshes = (anim.is_none() && !thin.contains(id.0)).then(|| shadowmesh::merge(&device, &model, &meshes, &materials)).flatten();
-                    stats.models += 1;
-                    stats.instances += instances.len();
-                    let (order, chunks) = chunk_instances(instances, radius);
-                    let sorted: Vec<[f32; 16]> = order.iter().map(|&i| instances[i]).collect();
-                    let mut slot = vec![0u32; order.len()];
-                    for (new, &old) in order.iter().enumerate() {
-                        slot[old] = new as u32;
-                    }
-                    new_slot.insert(id, slot);
-                    // Буфер экземпляров можно дописывать: сбитые объекты двигаются.
-                    let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                        label: None,
-                        contents: bytemuck::cast_slice(&sorted),
-                        usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-                    });
-                    model_index.insert(id, models.len());
-                    models.push(ModelGpu { meshes, shadow_meshes, materials, instances: buffer, instance_offset: 0, instance_count: instances.len() as u32, casts_shadow: true, thin_shadow: thin.contains(id.0), chunks, anim, cpu: sorted, radius, bounds });
-                    static_keys.push((id.0.to_string(), id.1, id.2));
-                }
-                Err(e) => stats.failed_models.push(format!("{}: {e}", id.0)),
+            let Some(path) = game.model_file(id.0) else { return Ok(None) };
+            let model = gam::Model::load(&path).map_err(|e| format!("{e:#}"))?;
+            let radius = model_radius(&model);
+            let (meshes, materials) = factory.model_cfg(&model, id.1, id.2, Shading::Lit, lstats).ok_or_else(|| "нет скинов".to_string())?;
+            let bounds = [Vec3::from(model.bbox_min), Vec3::from(model.bbox_max)];
+            let model = std::sync::Arc::new(model);
+            let anim = Animated::new(model.clone(), &meshes).map(Box::new);
+            let shadow_meshes = (anim.is_none() && !thin.contains(id.0)).then(|| shadowmesh::merge(&device, &model, &meshes, &materials)).flatten();
+            let (order, chunks) = chunk_instances(instances, radius);
+            let sorted: Vec<[f32; 16]> = order.iter().map(|&i| instances[i]).collect();
+            let mut slot = vec![0u32; order.len()];
+            for (new, &old) in order.iter().enumerate() {
+                slot[old] = new as u32;
             }
+            // Буфер экземпляров можно дописывать: сбитые объекты двигаются.
+            let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: None,
+                contents: bytemuck::cast_slice(&sorted),
+                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            });
+            let gpu = ModelGpu { meshes, shadow_meshes, materials, instances: buffer, instance_offset: 0, instance_count: instances.len() as u32, casts_shadow: true, thin_shadow: thin.contains(id.0), chunks, anim, cpu: sorted, radius, bounds };
+            Ok(Some((gpu, slot, instances.len())))
+        };
+        if threads <= 1 || ids.len() <= 1 {
+            for (done, id) in ids.iter().copied().enumerate() {
+                counter.at(done);
+                match build(id, &mut stats) {
+                    Ok(Some((gpu, slot, count))) => {
+                        stats.models += 1;
+                        stats.instances += count;
+                        new_slot.insert(id, slot);
+                        model_index.insert(id, models.len());
+                        models.push(gpu);
+                        static_keys.push((id.0.to_string(), id.1, id.2));
+                    }
+                    Ok(None) => {}
+                    Err(e) => stats.failed_models.push(format!("{}: {e}", id.0)),
+                }
+            }
+        } else {
+            std::thread::scope(|scope| {
+                let handles: Vec<_> = ids
+                    .chunks(chunk_size)
+                    .map(|chunk| {
+                        let build = &build;
+                        scope.spawn(move || {
+                            let mut lstats = empty_stats();
+                            let out: Vec<_> = chunk.iter().copied().map(|id| (id, build(id, &mut lstats))).collect();
+                            (out, lstats)
+                        })
+                    })
+                    .collect();
+                let mut done = 0;
+                for h in handles {
+                    let (out, lstats) = h.join().unwrap_or_else(|_| std::panic::resume_unwind(Box::new("поток статических моделей")));
+                    stats.missing_textures.extend(lstats.missing_textures);
+                    stats.failed_models.extend(lstats.failed_models);
+                    for (id, res) in out {
+                        counter.at(done);
+                        done += 1;
+                        match res {
+                            Ok(Some((gpu, slot, count))) => {
+                                stats.models += 1;
+                                stats.instances += count;
+                                new_slot.insert(id, slot);
+                                model_index.insert(id, models.len());
+                                models.push(gpu);
+                                static_keys.push((id.0.to_string(), id.1, id.2));
+                            }
+                            Ok(None) => {}
+                            Err(e) => stats.failed_models.push(format!("{}: {e}", id.0)),
+                        }
+                    }
+                }
+            });
         }
 
         let placement_slots = placement_keys.iter().map(|(id, instance)| model_index.get(id).map(|&m| (m, new_slot[id][*instance as usize]))).collect();
@@ -2320,15 +2433,10 @@ impl Renderer {
                 cliff_batches.push(gpu)
             }
         }
-        stats.textures = factory.textures.map.len();
+        stats.textures = factory.textures.len();
 
         // --- Вода ---
-        let water_reflection = planar::Planar::new(&device, format, &SceneLayouts { globals: &globals_layout, sky: &sky_layout, terrain: &terrain_layout, material: &material_layout });
-        let env_cube = envcube::EnvCube::new(&device, format, &SceneLayouts { globals: &globals_layout, sky: &sky_layout, terrain: &terrain_layout, material: &material_layout });
-        let terrain_shadow = terrainshadow::TerrainShadow::new(&device, &queue, level);
         let globals_bind = globals_bind_group(&device, &globals_layout, &globals_buffer, (&lightmap, &lightmap), (&cloud_maps.0, &cloud_maps.1), &shadow_array, &shadow_sampler, &ssr.history, &light_pass, [&env_cube.views[0], &env_cube.views[1]], froxel.view(), terrain_shadow.view(), &ao.view, &puddle_basins, &vehicle_sky_buffer, ray.as_ref());
-        let refraction = refraction::Refraction::new(&device, samples);
-        let water = water::WaterPass::new(&device, &queue, SCENE_FORMAT, &globals_layout, (samples, rt_reflections), game, level, &water_reflection.view, &refraction);
         let tracer_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("tracers"),
             size: (MAX_TRACERS * 6 * 12) as u64,
@@ -2338,10 +2446,7 @@ impl Renderer {
         let identity = vertex_buffer(&device, &[Mat4::IDENTITY.to_cols_array()]);
 
         let depth = attachment(&device, DEPTH_FORMAT, width, height, samples);
-        let mut particle_pass = particles::ParticlePass::new(&device, &queue, SCENE_FORMAT, &globals_layout, samples);
         particle_pass.bind_depth(&device, &depth);
-        let contour = contour::ContourPass::new(&device, SCENE_FORMAT, &globals_layout, &MODEL_BUFFERS, (width, height), samples);
-        let god_rays = godrays::GodRays::new(&device, SCENE_FORMAT, &globals_layout, samples);
         let split_static = std::env::var_os("EXM_PROFILE_STATIC").is_some_and(|v| v == "1");
         let mut renderer = Self {
             prof: [0.0; RENDER_PARTS],
@@ -2486,7 +2591,7 @@ impl Renderer {
             rt_reflections,
             refraction,
             stats,
-            ui: ui::UiPass::new(&device, &queue, format),
+            ui,
             particles: {
                 crate::loading::put(0, "Loading+ParticlesServer");
                 let mut p = crate::particles::Particles::new(game, Some(&game.root.join("data/maps").join(&level.name)), Some(crate::particles::Ground::new(level)));
@@ -2502,12 +2607,12 @@ impl Renderer {
             post: crate::posteffects::PostEffects::load(&game.root),
             shake: crate::camerashake::Shake::load(game),
             post_frame: Default::default(),
-            post_pass: post::PostPass::new(&device, SCENE_FORMAT, width, height, game),
+            post_pass,
             motion_blur: None,
             driving_velocity: Vec3::ZERO,
-            film: film::FilmPass::new(&device, &queue, SCENE_FORMAT, &game.root, width, height),
+            film,
             graphics,
-            grade: grade::GradePass::new(&device, format, width, height),
+            grade,
             ssr,
             ao,
             ssr_camera: None,
@@ -2542,9 +2647,7 @@ impl Renderer {
         // Модели и текстуры машин — в файловый кэш фоном (первая встреча машины не ждёт диск).
         crate::perf::warm(&game.root);
         let (textures, models) = self.particles.preload(game);
-        for path in &textures {
-            self.particle_pass.load(&self.device, &self.queue, path);
-        }
+        self.particle_pass.preload(&self.device, &self.queue, &textures);
         for model in &models {
             self.cached(game, &(model.to_ascii_lowercase(), 0, 0));
         }
@@ -3150,7 +3253,7 @@ impl Renderer {
         let mut ready = true;
         for p in paths {
             let key = TextureCache::key(&p);
-            if !self.textures.map.contains_key(&key) && !self.textures.cubes.contains_key(&key) {
+            if !self.textures.has_texture(&key) {
                 ready &= loader::prefetch_texture(&key);
             }
         }
@@ -3174,7 +3277,7 @@ impl Renderer {
             let parts = self.dynamic_parts.get_mut(model_id)?;
             let model = parts.model.clone();
             let skin = if skin == SKIN_WRECK { game.wreck_skin(model_id, model.skins.len()) } else { skin };
-            let mut factory = MaterialFactory {
+            let factory = MaterialFactory {
                 grass: &self.grass_press,
                 device: &self.device,
                 queue: &self.queue,
@@ -3182,7 +3285,7 @@ impl Renderer {
                 layout: &self.material_layout,
                 repeat: &self.repeat_sampler,
                 clamp: &self.clamp_sampler,
-                textures: &mut self.textures,
+                textures: &self.textures,
                 logos: self.logos.as_deref(),
             };
             if !parts.skins.contains_key(&skin) {
@@ -3273,6 +3376,38 @@ impl Renderer {
             return;
         }
         a.info.set_action(&a.model, &a.clips, action);
+    }
+
+    /// Поставить сразу несколько экземпляров статики (ломаемые, севшие на землю при загрузке карты): правки собираются
+    /// по моделям и пишутся в буфер экземпляров одним вызовом на модель, а не отдельным `queue.write_buffer` на объект
+    /// (на r1m1 сотни объектов — ~0,2 с на Android).
+    pub fn set_placements(&mut self, updates: &[(usize, Mat4)]) {
+        let mut by_model: HashMap<usize, Vec<(u32, Mat4)>> = HashMap::new();
+        for &(placement, transform) in updates {
+            if let Some(&handle) = self.placement_dynamic.get(&placement) {
+                self.set_dynamic(handle, transform);
+                continue;
+            }
+            if let Some(&Some((model, instance))) = self.placement_slots.get(placement) {
+                if self.placement_last.get(&placement) == Some(&transform) {
+                    continue;
+                }
+                self.placement_last.insert(placement, transform);
+                by_model.entry(model).or_default().push((instance, transform));
+            }
+        }
+        let Renderer { models, queue, lights, .. } = self;
+        for (model, list) in by_model {
+            let Some(m) = models.get_mut(model) else { continue };
+            for (instance, transform) in list {
+                let idx = instance as usize;
+                if let Some(c) = m.cpu.get_mut(idx) {
+                    let old = std::mem::replace(c, transform.to_cols_array());
+                    lights.moved(&old, c, m.radius);
+                }
+            }
+            queue.write_buffer(&m.instances, 0, bytemuck::cast_slice(&m.cpu));
+        }
     }
 
     /// `ModelEffectList::adjustModelEffects` подвижной: эффекты рождаются на точках модели (`GetBoneMatrix(lp)`).
@@ -3845,7 +3980,7 @@ impl Renderer {
         if let std::collections::hash_map::Entry::Vacant(entry) = self.logo_materials.entry(logo) {
             let logos = self.logos.as_deref()?;
             let mat = logos.skins.first().and_then(|s| s.get(logo).or(s.first()))?;
-            let mut factory = MaterialFactory {
+            let factory = MaterialFactory {
                 grass: &self.grass_press,
                 device: &self.device,
                 queue: &self.queue,
@@ -3853,7 +3988,7 @@ impl Renderer {
                 layout: &self.material_layout,
                 repeat: &self.repeat_sampler,
                 clamp: &self.clamp_sampler,
-                textures: &mut self.textures,
+                textures: &self.textures,
                 logos: None,
             };
             entry.insert(factory.material(logos, mat, Shading::Lit, &mut self.stats));
@@ -5673,16 +5808,18 @@ fn encode_shadows(w: &ShadowWork, caches: &mut [shadow::Cache], encoder: &mut wg
     st
 }
 
+/// Кэш текстур материалов. Карты под мьютексами: материалы статических моделей готовятся в нескольких потоках
+/// (`Renderer::new`), а чтение DDS, распаковка и загрузка на видеокарту идут вне блокировки.
 struct TextureCache {
-    map: HashMap<PathBuf, (wgpu::TextureView, bool)>,
+    map: std::sync::Mutex<HashMap<PathBuf, (wgpu::TextureView, bool)>>,
     white: wgpu::TextureView,
     /// Ровная карта нормалей (0,5; 0,5; 1) и чёрная кубическая карта — материалам без своих.
     flat: wgpu::TextureView,
     cube: wgpu::TextureView,
-    cubes: HashMap<PathBuf, wgpu::TextureView>,
+    cubes: std::sync::Mutex<HashMap<PathBuf, wgpu::TextureView>>,
     /// Кубическая карта уровня (`CUBEMAP` в `.ssl`, по умолчанию `lobbycube.dds`) — всем отражающим материалам.
     level_cube: PathBuf,
-    game_fx: HashMap<String, Option<std::sync::Arc<game_material::Program>>>,
+    game_fx: std::sync::Mutex<HashMap<String, Option<std::sync::Arc<game_material::Program>>>>,
 }
 
 impl TextureCache {
@@ -5693,9 +5830,9 @@ impl TextureCache {
 
     /// Текстура и признак «в ней есть осмысленная альфа».
     /// Кубическая карта (`texCUBE`); файл не кубический или не читается — чёрная.
-    fn get_cube(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, path: &Path, stats: &mut Stats) -> wgpu::TextureView {
+    fn get_cube(&self, device: &wgpu::Device, queue: &wgpu::Queue, path: &Path, stats: &mut Stats) -> wgpu::TextureView {
         let key = Self::key(path);
-        if let Some(found) = self.cubes.get(&key) {
+        if let Some(found) = self.cubes.lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
             return found.clone();
         }
         let view = match loader::take_texture(&key).unwrap_or_else(|| dds::load(path)) {
@@ -5706,13 +5843,13 @@ impl TextureCache {
                 self.cube.clone()
             }
         };
-        self.cubes.insert(key, view.clone());
-        view
+        let mut cubes = self.cubes.lock().unwrap_or_else(|e| e.into_inner());
+        cubes.entry(key).or_insert(view).clone()
     }
 
-    fn get(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, path: &Path, stats: &mut Stats) -> (wgpu::TextureView, bool) {
+    fn get(&self, device: &wgpu::Device, queue: &wgpu::Queue, path: &Path, stats: &mut Stats) -> (wgpu::TextureView, bool) {
         let key = Self::key(path);
-        if let Some(found) = self.map.get(&key) {
+        if let Some(found) = self.map.lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
             return found.clone();
         }
         let entry = match loader::take_texture(&key).unwrap_or_else(|| dds::load(path)) {
@@ -5725,8 +5862,18 @@ impl TextureCache {
                 (self.white.clone(), false)
             }
         };
-        self.map.insert(key, entry.clone());
-        entry
+        let mut map = self.map.lock().unwrap_or_else(|e| e.into_inner());
+        map.entry(key).or_insert(entry).clone()
+    }
+
+    fn len(&self) -> usize {
+        self.map.lock().unwrap_or_else(|e| e.into_inner()).len()
+    }
+
+    fn has_texture(&self, path: &Path) -> bool {
+        let key = Self::key(path);
+        self.map.lock().unwrap_or_else(|e| e.into_inner()).contains_key(&key)
+            || self.cubes.lock().unwrap_or_else(|e| e.into_inner()).contains_key(&key)
     }
 }
 
@@ -6000,7 +6147,7 @@ fn puddle_basin_texture(device: &wgpu::Device, queue: &wgpu::Queue, game: &Game,
 }
 
 /// Палитра тайлов карты одним массивом текстур: слой = индекс в палитре.
-fn tile_array_texture(device: &wgpu::Device, queue: &wgpu::Queue, game: &Game, level: &Level, stats: &mut Stats) -> wgpu::TextureView {
+fn tile_array_texture(device: &wgpu::Device, queue: &wgpu::Queue, game: &Game, level: &Level, missing_textures: &mut Vec<String>) -> wgpu::TextureView {
     let size = TILE_TEXTURE_SIZE;
     let layers = level.tiles.palette.len().max(1) as u32;
     let mip_count = size.ilog2() + 1;
@@ -6014,23 +6161,40 @@ fn tile_array_texture(device: &wgpu::Device, queue: &wgpu::Queue, game: &Game, l
         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
     });
-    for layer in 0..layers {
-        let rgba = level
-            .tiles
-            .palette
-            .get(layer as usize)
-            .map(|name| game.root.join("data/tiles").join(name.replace('\\', "/")))
-            .and_then(|path| match dds::load(&path) {
-                Ok(tex) => Some(dds::resize_rgba(&tex.decode_rgba(), tex.width, tex.height, size)),
-                Err(_) => {
-                    stats.missing_textures.push(path.display().to_string());
-                    None
-                }
-            })
-            // Нет текстуры — нейтральный серый: tile * lightmap * 2 оставит чистый лайтмап.
-            .unwrap_or_else(|| vec![128; (size * size * 4) as usize]);
+    // Слои палитры независимы: чтение DXT, распаковка, масштабирование и мипы — по потокам; запись в текстуру — здесь.
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).clamp(1, 8).min(layers as usize);
+    let layer_work = |layer: u32| -> (u32, Vec<Vec<u8>>, Option<String>) {
+        let path = level.tiles.palette.get(layer as usize).map(|name| game.root.join("data/tiles").join(name.replace('\\', "/")));
+        let (rgba, missing) = match &path {
+            Some(path) => match dds::load(path) {
+                Ok(tex) => (dds::resize_rgba(&tex.decode_rgba(), tex.width, tex.height, size), None),
+                // Нет текстуры — нейтральный серый: tile * lightmap * 2 оставит чистый лайтмап.
+                Err(_) => (vec![128; (size * size * 4) as usize], Some(path.display().to_string())),
+            },
+            None => (vec![128; (size * size * 4) as usize], None),
+        };
+        (layer, dds::build_mips(size, size, rgba), missing)
+    };
+    let mut layers_data: Vec<(u32, Vec<Vec<u8>>, Option<String>)> = if threads <= 1 || layers <= 1 {
+        (0..layers).map(layer_work).collect()
+    } else {
+        std::thread::scope(|scope| {
+            let handles: Vec<_> = (0..threads)
+                .map(|t| {
+                    scope.spawn(move || (t as u32..layers).step_by(threads).map(layer_work).collect::<Vec<_>>())
+                })
+                .collect();
+            let mut all: Vec<_> = handles.into_iter().flat_map(|h| h.join().unwrap_or_default()).collect();
+            all.sort_by_key(|x| x.0);
+            all
+        })
+    };
+    for (layer, mips, missing) in layers_data.drain(..) {
+        if let Some(path) = missing {
+            missing_textures.push(path);
+        }
         let mut mip_size = size;
-        for (mip, data) in dds::build_mips(size, size, rgba).iter().enumerate() {
+        for (mip, data) in mips.iter().enumerate() {
             queue.write_texture(
                 wgpu::TexelCopyTextureInfo {
                     texture: &texture,

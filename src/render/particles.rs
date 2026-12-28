@@ -428,6 +428,62 @@ impl ParticlePass {
         format!("геометрия частиц: вершины [следы, декали, эффекты] {:?}, команды {} из {}", self.vertex_counts, self.draws.len(), self.source_draws)
     }
 
+    /// Заранее загрузить пачку текстур частиц: чтение DDS, декодирование и загрузка на видеокарту идут
+    /// параллельно (84 текстуры на Android — ~0,2 с в один поток); порядок индексов — порядок путей.
+    pub fn preload(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, paths: &[std::path::PathBuf]) {
+        use std::collections::HashSet;
+        let mut seen = HashSet::new();
+        let todo: Vec<std::path::PathBuf> = paths.iter().filter(|p| !self.textures.contains_key(*p) && seen.insert((*p).clone())).cloned().collect();
+        if todo.is_empty() {
+            return;
+        }
+        let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).clamp(1, 8).min(todo.len());
+        let results: Vec<(std::path::PathBuf, Option<wgpu::BindGroup>)> = if threads <= 1 {
+            todo.iter()
+                .map(|p| {
+                    let bind = match dds::load(p) {
+                        Ok(t) => Some(Self::bind(device, &self.layout, &self.sampler, &super::upload_texture(device, queue, &t))),
+                        Err(e) => {
+                            eprintln!("частицы: {}: {e:#}", p.display());
+                            None
+                        }
+                    };
+                    (p.clone(), bind)
+                })
+                .collect()
+        } else {
+            let (layout, sampler) = (&self.layout, &self.sampler);
+            let chunk = todo.len().div_ceil(threads);
+            std::thread::scope(|scope| {
+                let handles: Vec<_> = todo
+                    .chunks(chunk)
+                    .map(|part| {
+                        scope.spawn(move || {
+                            part.iter()
+                                .map(|p| {
+                                    let bind = match dds::load(p) {
+                                        Ok(t) => Some(Self::bind(device, layout, sampler, &super::upload_texture(device, queue, &t))),
+                                        Err(e) => {
+                                            eprintln!("частицы: {}: {e:#}", p.display());
+                                            None
+                                        }
+                                    };
+                                    (p.clone(), bind)
+                                })
+                                .collect::<Vec<_>>()
+                        })
+                    })
+                    .collect();
+                handles.into_iter().flat_map(|h| h.join().unwrap_or_default()).collect()
+            })
+        };
+        for (path, bind) in results {
+            let index = self.bindings.len();
+            self.bindings.push(bind);
+            self.textures.insert(path, index);
+        }
+    }
+
     /// Текстура частиц в кэш (при первой встрече или заранее, на заставке — `Renderer::preload`).
     pub fn load(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, path: &std::path::Path) -> usize {
         if let Some(&index) = self.textures.get(path) {

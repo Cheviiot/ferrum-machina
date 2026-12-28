@@ -9,7 +9,7 @@ use crate::game::Game;
 /// списка `splashes`. `GetRandomImage` выбирает другую, чем на экране, — у карт игры она одна.
 pub fn image(game: &Game, map: &str) -> Option<String> {
     let path = game.config_str("pathToLevelInfo").unwrap_or("data\\if\\diz\\levelinfo.xml").to_string();
-    let doc = crate::formats::xml::load(&super::game_path(game, &path)?).ok()?;
+    let doc = crate::formats::xml::load_shared(&super::game_path(game, &path)?).ok()?;
     let info = doc.children_named("LevelInfo").find(|i| i.attr("name").is_some_and(|n| n.eq_ignore_ascii_case(map)))?;
     info.attr("splashes")?.split_whitespace().next().map(str::to_string)
 }

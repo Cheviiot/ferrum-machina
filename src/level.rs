@@ -796,8 +796,6 @@ impl Level {
         };
 
         let terrain = load_terrain(&file("HIGHMAP", "displace.bin"))?;
-        let water = load_water(&file("DETMAP", "water.raw"), terrain.n)?;
-        let tiles = load_tiles(&file("TILES", "level.tile"), terrain.n)?;
 
         let weather = keys.get("WEATHERTYPE").cloned().unwrap_or_default();
         let detail = file("WEATHERDETAIL", "weatherdetail.xml");
@@ -811,35 +809,69 @@ impl Level {
         let divider = keys.get("SKYDOMEDIVIDER").and_then(|v| v.trim().parse::<f32>().ok()).filter(|d| *d > 0.0).unwrap_or(8.0);
         let sky_dome_height = sky_dome_width(patches) / (divider * light.sky_dome_factor);
         crate::loading::put(20, "LoadingDots");
-        let (roads, road_spots, road_axes) = crate::roads::build(game, &file("ROADSET", "roads.xml"), &file("ROADMAP", "levelroads.xml"), &terrain);
-        crate::loading::put(40, "LoadingDots");
         let grass = dir.join("grass.xml");
-
-        let mut placements = Vec::new();
-        let mut sounds = Vec::new();
-        let mut particles = Vec::new();
-        match xml::load(&dir.join("world.xml")) {
-            Ok(world) => {
-                for node in &world.children {
-                    collect_world(node, Vec3::ZERO, Quat::IDENTITY, Vec3::ONE, &terrain, game, &mut placements, &mut sounds, &mut particles);
+        let world_path = dir.join("world.xml");
+        let scene_path = file("SERVERDYN", "dynamicscene.xml");
+        let water_path = file("DETMAP", "water.raw");
+        let tiles_path = file("TILES", "level.tile");
+        let roadset = file("ROADSET", "roads.xml");
+        let roadmap = file("ROADMAP", "levelroads.xml");
+        let pass_path = file("PLAYERPASSMAP", "player_passmap.bin");
+        // Ресурсы карты независимы после рельефа: вода, тайлы, дороги, расстановка `world.xml`, сцена и служебные
+        // списки читаются и собираются параллельно (на Android ~0,2 с в один поток).
+        type WorldOut = (Vec<Placement>, Vec<(String, Vec3, bool)>, Vec<(crate::effects::ParticleNode, glam::Mat4)>);
+        type SceneOut = (Vec<Placement>, Vec<Target>, Vec<Wire>, Option<PlayerStart>, Vec<PlayerStart>, Vec<SavedDebris>);
+        let (water, tiles, roads_res, world_res, scene_res, misc_res) = std::thread::scope(|scope| {
+            let h_water = scope.spawn(|| load_water(&water_path, terrain.n));
+            let h_tiles = scope.spawn(|| load_tiles(&tiles_path, terrain.n));
+            let h_roads = scope.spawn(|| crate::roads::build(game, &roadset, &roadmap, &terrain));
+            let h_world = scope.spawn(|| -> WorldOut {
+                let mut placements = Vec::new();
+                let mut sounds = Vec::new();
+                let mut particles = Vec::new();
+                match xml::load(&world_path) {
+                    Ok(world) => {
+                        for node in &world.children {
+                            collect_world(node, Vec3::ZERO, Quat::IDENTITY, Vec3::ONE, &terrain, game, &mut placements, &mut sounds, &mut particles);
+                        }
+                    }
+                    Err(e) => eprintln!("world.xml: {e:#}"),
                 }
-            }
-            Err(e) => eprintln!("world.xml: {e:#}"),
-        }
-        let mut player = None;
-        let mut wires = Vec::new();
-        let mut vehicles = Vec::new();
-        let mut targets = Vec::new();
-        let debris = scene_debris(&file("SERVERDYN", "dynamicscene.xml"));
-        match read_scene(game, &file("SERVERDYN", "dynamicscene.xml")) {
-            Ok(scene) => {
-                collect_scene(&scene, game, &terrain, &mut placements, &mut targets);
-                collect_wires(&scene, game, &mut placements, &mut wires);
-                player = find_player(&scene);
-                collect_vehicles(&scene, game, scene_is_saved(&dir), &mut vehicles);
-            }
-            Err(e) => eprintln!("dynamicscene.xml: {e:#}"),
-        }
+                (placements, sounds, particles)
+            });
+            let h_scene = scope.spawn(|| -> SceneOut {
+                let mut placements = Vec::new();
+                let mut targets = Vec::new();
+                let mut wires = Vec::new();
+                let mut player = None;
+                let mut vehicles = Vec::new();
+                let debris = scene_debris(&scene_path);
+                match read_scene(game, &scene_path) {
+                    Ok(scene) => {
+                        collect_scene(&scene, game, &terrain, &mut placements, &mut targets);
+                        collect_wires(&scene, game, &mut placements, &mut wires);
+                        player = find_player(&scene);
+                        collect_vehicles(&scene, game, scene_is_saved(&dir), &mut vehicles);
+                    }
+                    Err(e) => eprintln!("dynamicscene.xml: {e:#}"),
+                }
+                (placements, targets, wires, player, vehicles, debris)
+            });
+            let h_misc = scope.spawn(|| (skins_to_load(&dir), load_pass_walls(&pass_path)));
+            (h_water.join(), h_tiles.join(), h_roads.join(), h_world.join(), h_scene.join(), h_misc.join())
+        });
+        let panic = |what: &str| -> ! { std::panic::resume_unwind(Box::new(format!("поток загрузки карты: {what}"))) };
+        let water = water.unwrap_or_else(|_| panic("вода"))?;
+        let tiles = tiles.unwrap_or_else(|_| panic("тайлы"))?;
+        let (roads, road_spots, road_axes) = roads_res.unwrap_or_else(|_| panic("дороги"));
+        let (wp, sounds, particles) = world_res.unwrap_or_else(|_| panic("world"));
+        let (sp, targets, wires, player, vehicles, debris) = scene_res.unwrap_or_else(|_| panic("сцена"));
+        let (skins_to_load, pass_walls) = misc_res.unwrap_or_else(|_| panic("служебное"));
+        crate::loading::put(40, "LoadingDots");
+        let mut placements = wp;
+        let mut player = player;
+        let mut vehicles = vehicles;
+        placements.extend(sp);
 
         let cam = |k: &str| camera_keys.get(k).and_then(|v| v.trim().parse::<f32>().ok());
         let camera = match (cam("X"), cam("Y"), cam("Z")) {
@@ -849,8 +881,6 @@ impl Level {
             _ => None,
         };
 
-        let skins_to_load = skins_to_load(&dir);
-        let pass_walls = load_pass_walls(&file("PLAYERPASSMAP", "player_passmap.bin"));
         Ok(Self {
             pass_walls,
             skins_to_load,

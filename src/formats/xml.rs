@@ -149,6 +149,31 @@ fn load_now(path: &Path) -> Result<Element> {
     parse(&read_text(path)?).with_context(|| format!("разбор {}", path.display()))
 }
 
+thread_local! {
+    /// Разобранные XML на потоке: окна интерфейса, схемы и таблицы читаются многократно (заставка, меню, карты),
+    /// а файлы игры за запуск не меняются. Перед выдачей сверяются размер и время изменения файла.
+    static PARSED: std::cell::RefCell<std::collections::HashMap<std::path::PathBuf, (u64, Option<std::time::SystemTime>, std::rc::Rc<Element>)>> = std::cell::RefCell::new(std::collections::HashMap::new());
+}
+
+/// Прочитать XML с кэшем разобранного дерева на потоке (только для чтения: дерево общее через `Rc`).
+pub fn load_shared(path: &Path) -> Result<std::rc::Rc<Element>> {
+    let path = crate::ci::resolve(path);
+    let meta = std::fs::metadata(&path).ok();
+    let stamp = meta.as_ref().map(|m| (m.len(), m.modified().ok()));
+    if let Some((len, time, doc)) = PARSED.with(|c| c.borrow().get(&path).cloned()) {
+        if Some((len, time)) == stamp {
+            return Ok(doc);
+        }
+    }
+    let doc = std::rc::Rc::new(crate::perf::file(crate::perf::Disk::Xml, &path, || load_now(&path))?);
+    if let Some((len, time)) = stamp {
+        PARSED.with(|c| {
+            c.borrow_mut().insert(path, (len, time, doc.clone()));
+        });
+    }
+    Ok(doc)
+}
+
 pub fn parse(text: &str) -> Result<Element> {
     let mut p = Parser { s: text.as_bytes(), pos: 0 };
     let mut roots = Vec::new();

@@ -140,7 +140,7 @@ pub(super) struct Material {
 }
 
 impl Material {
-    pub(super) fn load(factory: &mut MaterialFactory<'_>, model: &gam::Model, material: &gam::Material, stats: &mut Stats) -> Option<Self> {
+    pub(super) fn load(factory: &MaterialFactory<'_>, model: &gam::Model, material: &gam::Material, stats: &mut Stats) -> Option<Self> {
         let shader = material.shader.to_ascii_lowercase();
         // `rope.fx` отдаёт FOG через состояние D3D9. Встроенный проход моделей
         // рассчитывает туман сцены сам, включая объёмный туман «Ультра».
@@ -156,14 +156,18 @@ impl Material {
             return None;
         }
         if shader.is_empty() || shader.contains(['/', '\\', ':']) || shader == ".." { return None; }
-        let program = factory.textures.game_fx.entry(shader).or_insert_with(|| {
-            let path = factory.game.resolve(&format!("data/shaders/{}.fx", material.shader));
-            if !path.is_file() { return None; }
-            match Program::load(factory.device, &path) {
-                Ok(program) => { println!("материал: {}", path.display()); Some(Arc::new(program)) }
-                Err(error) => { eprintln!("{}: {error:#}", path.display()); None }
-            }
-        }).clone()?;
+        // Компиляция DX9-эффекта — под блокировкой кэша: параллельные потоки не собирают один эффект дважды.
+        let program = {
+            let mut fx = factory.textures.game_fx.lock().unwrap_or_else(|e| e.into_inner());
+            fx.entry(shader).or_insert_with(|| {
+                let path = factory.game.resolve(&format!("data/shaders/{}.fx", material.shader));
+                if !path.is_file() { return None; }
+                match Program::load(factory.device, &path) {
+                    Ok(program) => { println!("материал: {}", path.display()); Some(Arc::new(program)) }
+                    Err(error) => { eprintln!("{}: {error:#}", path.display()); None }
+                }
+            }).clone()
+        }?;
         let textures = program.inputs.iter().filter_map(|&(binding, ref input)| {
             let TextureInput::Image(kind) = *input else { return None };
             let view = if kind == gam::TEX_CUBE {

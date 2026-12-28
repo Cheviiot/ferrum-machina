@@ -226,7 +226,7 @@ const TIP_COLOR: u32 = 0xFF40_4040;
 /// `Cursor::Create(scriptName)`: ини-файл курсора (`FACE`, `SIZE_X/Y`, `SPOT_X/Y`) и аппаратный ли курсор
 /// (`r_dxcursor`, у оригинала по умолчанию — да).
 fn load_cursor(game: &Game) -> Option<(PathBuf, (f32, f32), (f32, f32), bool)> {
-    let doc = xml::load(&game.root.join("data/cursors/default.cursor")).ok()?;
+    let doc = xml::load_shared(&game.root.join("data/cursors/default.cursor")).ok()?;
     let sec = doc.children_named("Section").find(|s| s.attr("name") == Some("CURSOR"))?;
     let key = |k: &str| sec.children_named("Key").find(|e| e.attr("name") == Some(k)).map(|e| e.text.trim().to_string());
     let num = |k: &str| key(k).and_then(|v| v.parse::<f32>().ok()).unwrap_or(0.0);
@@ -467,7 +467,7 @@ impl Ui {
     /// Станция и схема (`GfxServer::SetSchema`).
     pub fn new(game: &Game, level: &str, width: f32, height: f32) -> Self {
         let mut colors = [0x9080_8080, 0x90F0_F0F0, 0x90A0_A0A0, 0x8080_8080, 0xFF7F_7F7F, 0xFFFF_FFFF];
-        if let Some(schema) = xml::load(&game.root.join("data/if/frames/uiSchema2.xml")).ok().and_then(|r| r.child("schema").cloned()) {
+        if let Some(schema) = xml::load_shared(&game.root.join("data/if/frames/uiSchema2.xml")).ok().and_then(|r| r.child("schema").cloned()) {
             // Цвет, которого нет в схеме, становится 0 (`SafeClrAttrib` в обнулённую переменную).
             for (i, name) in ["clrDefault", "clrSelected", "clrMouseover", "clrWndDisable", "clrTextDisable", "clrTextDefault"].iter().enumerate() {
                 colors[i] = schema.attr(name).and_then(color).unwrap_or(0);
@@ -1074,7 +1074,7 @@ impl Ui {
     /// Загрузить заготовку окна (первый `Node` файла с детьми) под `parent`.
     pub fn load(&mut self, game: &Game, file: &str, parent: usize) -> Option<usize> {
         let path = game_path(game, file)?;
-        let doc = match crate::perf::disk(crate::perf::Disk::Ui, || xml::load(&path)) {
+        let doc = match crate::perf::disk(crate::perf::Disk::Ui, || xml::load_shared(&path)) {
             Ok(d) => d,
             Err(e) => {
                 println!("интерфейс: {}: {e:#}", path.display());
@@ -1601,7 +1601,7 @@ impl Ui {
     /// на фон и рамку по имени; при повторе имени берётся последнее.
     pub fn load_frames(&mut self, game: &Game) {
         let path = game.config_str("ui_pathToFrames").unwrap_or("data\\if\\frames\\frames.xml").to_string();
-        let Some(doc) = game_path(game, &path).and_then(|p| xml::load(&p).ok()) else {
+        let Some(doc) = game_path(game, &path).and_then(|p| xml::load_shared(&p).ok()) else {
             println!("интерфейс: не прочитан {path}");
             return;
         };
@@ -1695,14 +1695,32 @@ impl Ui {
 
 /// Имена из файла: `tag` с ключом `key` и значением `value` (ключ в нижнем регистре).
 fn load_names(path: &std::path::Path, tag: &str, key: &str, value: &str) -> HashMap<String, String> {
-    let Ok(doc) = xml::load(path) else { return HashMap::new() };
-    doc.children_named(tag).filter_map(|e| Some((e.attr(key)?.to_ascii_lowercase(), e.attr(value)?.to_string()))).collect()
+    use std::cell::RefCell;
+    thread_local! {
+        static CACHE: RefCell<HashMap<PathBuf, HashMap<String, String>>> = RefCell::new(HashMap::new());
+    }
+    if let Some(found) = CACHE.with(|c| c.borrow().get(path).cloned()) {
+        return found;
+    }
+    let Ok(doc) = xml::load_shared(path) else { return HashMap::new() };
+    let map: HashMap<String, String> = doc.children_named(tag).filter_map(|e| Some((e.attr(key)?.to_ascii_lowercase(), e.attr(value)?.to_string()))).collect();
+    CACHE.with(|c| { c.borrow_mut().insert(path.to_path_buf(), map.clone()); });
+    map
 }
 
 /// Формы имён прототипов (`CServer::LoadModelNamesFromXML`: `locForm`, отрицательная — 0).
 fn load_forms(path: &std::path::Path) -> HashMap<String, u32> {
-    let Ok(doc) = xml::load(path) else { return HashMap::new() };
-    doc.children_named("Item").filter_map(|e| Some((e.attr("id")?.to_ascii_lowercase(), e.attr("locForm").and_then(|v| v.trim().parse::<i32>().ok()).unwrap_or(0).max(0) as u32))).collect()
+    use std::cell::RefCell;
+    thread_local! {
+        static CACHE: RefCell<HashMap<PathBuf, HashMap<String, u32>>> = RefCell::new(HashMap::new());
+    }
+    if let Some(found) = CACHE.with(|c| c.borrow().get(path).cloned()) {
+        return found;
+    }
+    let Ok(doc) = xml::load_shared(path) else { return HashMap::new() };
+    let map: HashMap<String, u32> = doc.children_named("Item").filter_map(|e| Some((e.attr("id")?.to_ascii_lowercase(), e.attr("locForm").and_then(|v| v.trim().parse::<i32>().ok()).unwrap_or(0).max(0) as u32))).collect();
+    CACHE.with(|c| { c.borrow_mut().insert(path.to_path_buf(), map.clone()); });
+    map
 }
 
 /// Строки интерфейса: файлы из `UiStrings.xml` (`pathToUiStrings`) и `strings.xml` карты.

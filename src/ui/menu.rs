@@ -254,7 +254,7 @@ pub(super) struct ScrollPane {
 impl ScrollPane {
     pub(super) fn load(game: &Game, name: &str) -> Option<ScrollPane> {
         let path = game.config_str("ui_pathToFrames").unwrap_or("data\\if\\frames\\frames.xml").to_string();
-        let doc = super::game_path(game, &path).and_then(|p| crate::formats::xml::load(&p).ok())?;
+        let doc = super::game_path(game, &path).and_then(|p| crate::formats::xml::load_shared(&p).ok())?;
         fn find<'a>(e: &'a crate::formats::xml::Element, name: &str) -> Option<&'a crate::formats::xml::Element> {
             if e.name.eq_ignore_ascii_case("Item") && e.attr("name").is_some_and(|n| n.trim() == name) && e.attr("scrollBarWidth").is_some() {
                 return Some(e);
@@ -590,7 +590,7 @@ impl Menu {
         let mut ui = { let (w, h) = crate::ui::layout::space(); Ui::new(game, "mainmenu", w, h) };
         let list = game.config_str("pathToUiWindows").map(str::to_string).unwrap_or_else(|| "data\\if\\dialogs_16_9\\uiwindows.xml".into());
         let mut files: HashMap<String, String> = HashMap::new();
-        if let Some(doc) = super::game_path(game, &list).and_then(|p| crate::formats::xml::load(&p).ok()) {
+        if let Some(doc) = super::game_path(game, &list).and_then(|p| crate::formats::xml::load_shared(&p).ok()) {
             for item in doc.children_named("Item") {
                 if let (Some(class), Some(file)) = (item.attr("class"), item.attr("file")) {
                     files.entry(class.to_string()).or_insert_with(|| file.to_string());
@@ -624,7 +624,7 @@ impl Menu {
         let game_wnd = ui.wnds.len();
         ui.wnds.push(gm);
         // Ползунки (`TEX_SLIDER_*` из схемы).
-        let schema = crate::formats::xml::load(&game.root.join("data/if/frames/uiSchema2.xml")).ok().and_then(|r| r.child("schema").cloned());
+        let schema = crate::formats::xml::load_shared(&game.root.join("data/if/frames/uiSchema2.xml")).ok().and_then(|r| r.child("schema").cloned());
         let tex = |k: &str| schema.as_ref().and_then(|s| s.attr(k)).and_then(|p| super::game_path(game, p));
         let slider_tex = [tex("sliderLeft"), tex("sliderRight"), tex("sliderBody"), tex("sliderThumb")];
         let slider_ratio = schema.as_ref().and_then(|s| s.attr("sliderNotchWidthRatio")).and_then(|v| v.trim().parse().ok()).unwrap_or(1.0);
@@ -749,7 +749,7 @@ impl Menu {
             });
             let text = menu.ui.find(w, "wndText");
             let path = game.config_str("pathToCredits").unwrap_or("data\\if\\dialogs\\credits.xml").to_string();
-            let doc = super::game_path(game, &path).and_then(|p| crate::formats::xml::load(&p).ok());
+            let doc = super::game_path(game, &path).and_then(|p| crate::formats::xml::load_shared(&p).ok());
             let root = doc.as_ref().map(|d| if d.name.eq_ignore_ascii_case("Credits") { d } else { d.child("Credits").unwrap_or(d) });
             let num = |e: &crate::formats::xml::Element, k: &str, d: f32| e.attr(k).and_then(|v| v.trim().parse().ok()).unwrap_or(d);
             let break_time = root.map_or(0.5, |r| num(r, "breakTime", 0.5));

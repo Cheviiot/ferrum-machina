@@ -632,35 +632,58 @@ impl Counter {
     }
 }
 
-impl World {
-    /// Реестр из `dynamicscene.xml` карты.
-    pub fn load(game: &Game, map_dir: &Path, level_name: &str, level_size: f32) -> Self {
-        Self::load_after(game, map_dir, level_name, level_size, 0)
-    }
+/// Общие для всех карт таблицы мира, выведенные из прототипов игры (`World::load_after`). Считаются один раз за
+/// запуск на поток; карты получают готовые значения (карты и их `Rc`-кэши общие, словари копируются).
+struct WorldStatic {
+    items: Rc<Catalog>,
+    affixes: Rc<crate::affix::Affixes>,
+    gadget_db: Rc<crate::gadgets::Db>,
+    matrices: HashMap<String, String>,
+    formation: Vec<glam::Vec2>,
+    team_formations: HashMap<String, Vec<glam::Vec2>>,
+    classes: HashMap<String, String>,
+    default_parts: Rc<HashMap<String, Vec<(String, String)>>>,
+    slot_trees: Rc<HashMap<String, Vec<crate::generator::Slot>>>,
+    load_points: Rc<HashMap<String, Vec<String>>>,
+    mass_defaults: Rc<HashMap<String, f32>>,
+    initial_bindings: crate::input::Bindings,
+    property_defaults: HashMap<(String, u8), String>,
+    submarine_prototypes: HashMap<String, crate::script::submarine_api::Props>,
+    intersection_radii: HashMap<String, f32>,
+    prefab_children: HashMap<String, Vec<PrefabChild>>,
+    walker_props: HashMap<String, crate::walkers::Props>,
+}
 
-    /// Карта, номера объектов которой начинаются с `first_id`: номера `0..first_id` пусты (там
-    /// встанут объекты, переехавшие с прежней карты со своими номерами, — `AddWithOwnObjId`), а
-    /// счётчик номеров идёт дальше, как `m_lastId` сервера, не сбрасываемый переездом.
-    pub fn load_after(game: &Game, map_dir: &Path, level_name: &str, level_size: f32, first_id: usize) -> Self {
-        let mut w = World { level_name: level_name.to_string(), level_size, pass_cell: 16.0, relations: std::rc::Rc::new(std::cell::RefCell::new(game.relations().clone())), items: Rc::new(Catalog::load(game)), ..Default::default() };
-        w.affixes = Rc::new(crate::affix::Affixes::load(game, &w.items.resources));
-        w.gadget_db = Rc::new(crate::gadgets::Db::load(game, &w.items.resources));
-        w.matrices = game.prototype_names().filter_map(|n| Some((n.to_ascii_lowercase(), game.prototype_attr(n, "DecisionMatrix")?.to_string()))).collect();
+thread_local! {
+    static WORLD_STATIC: std::cell::RefCell<Option<(std::path::PathBuf, Rc<WorldStatic>)>> = const { std::cell::RefCell::new(None) };
+}
+
+fn world_static(game: &Game) -> Rc<WorldStatic> {
+    WORLD_STATIC.with(|cell| {
+        if let Some((root, ws)) = cell.borrow().as_ref() {
+            if root == &game.root {
+                return ws.clone();
+            }
+        }
+        let items = Rc::new(Catalog::load(game));
+        let affixes = Rc::new(crate::affix::Affixes::load(game, &items.resources));
+        let gadget_db = Rc::new(crate::gadgets::Db::load(game, &items.resources));
+        let matrices = game.prototype_names().filter_map(|n| Some((n.to_ascii_lowercase(), game.prototype_attr(n, "DecisionMatrix")?.to_string()))).collect();
         let polyline = |name: &str| -> Option<Vec<glam::Vec2>> {
             game.prototype(name)
                 .and_then(|p| p.child("Polyline"))
                 .map(|pl| pl.children_named("Point").filter_map(|pt| pt.attr_floats("Coord").filter(|c| c.len() >= 2).map(|c| glam::Vec2::new(c[0], c[1]))).collect())
         };
-        w.formation = polyline("caravanFormation").unwrap_or_else(|| vec![glam::Vec2::ZERO, glam::Vec2::new(0.0, -4.0)]);
-        w.team_formations = game
+        let formation = polyline("caravanFormation").unwrap_or_else(|| vec![glam::Vec2::ZERO, glam::Vec2::new(0.0, -4.0)]);
+        let team_formations = game
             .prototype_names()
             .filter_map(|n| {
                 let formation = game.prototype_chain(n).iter().find_map(|p| p.child("Formation"))?.attr("Prototype")?.to_string();
                 Some((n.to_ascii_lowercase(), polyline(&formation)?))
             })
             .collect();
-        w.classes = game.prototype_names().map(|n| (n.to_ascii_lowercase(), game.prototype_attr(n, "Class").unwrap_or("").to_string())).collect();
-        w.default_parts = Rc::new(
+        let classes = game.prototype_names().map(|n| (n.to_ascii_lowercase(), game.prototype_attr(n, "Class").unwrap_or("").to_string())).collect();
+        let default_parts = Rc::new(
             game.prototype_names()
                 .filter_map(|n| {
                     let mut parts: Vec<(String, String)> = crate::generator::default_parts(game, n).into_iter().filter(|(_, p)| !p.is_empty()).collect();
@@ -669,20 +692,21 @@ impl World {
                 })
                 .collect(),
         );
-        w.slot_trees = Rc::new(game.prototype_names().map(|n| (n.to_ascii_lowercase(), crate::generator::slots(game, n))).filter(|(_, s)| !s.is_empty()).collect());
-        w.load_points = Rc::new(game.prototype_names().map(|n| (n.to_ascii_lowercase(), crate::generator::load_points(game, n))).filter(|(_, l)| !l.is_empty()).collect());
-        w.mass_defaults = Rc::new(game.prototype_names().map(|n| (n.to_ascii_lowercase(), game.prototype_f32(n, "Mass").unwrap_or(1.0))).collect());
-        w.initial_bindings = crate::input::Bindings::load(game);
+        let slot_trees = Rc::new(game.prototype_names().map(|n| (n.to_ascii_lowercase(), crate::generator::slots(game, n))).filter(|(_, s)| !s.is_empty()).collect());
+        let load_points = Rc::new(game.prototype_names().map(|n| (n.to_ascii_lowercase(), crate::generator::load_points(game, n))).filter(|(_, l)| !l.is_empty()).collect());
+        let mass_defaults = Rc::new(game.prototype_names().map(|n| (n.to_ascii_lowercase(), game.prototype_f32(n, "Mass").unwrap_or(1.0))).collect());
+        let initial_bindings = crate::input::Bindings::load(game);
+        let mut property_defaults = HashMap::new();
         for proto in game.prototype_names() {
             let class = game.prototype_attr(proto, "Class").unwrap_or("");
             for (id, name) in crate::script::api::property_entries(class) {
-                if let Some(value) = game.prototype_attr(proto, name) { w.property_defaults.insert((proto.to_ascii_lowercase(), id), value.into()); }
+                if let Some(value) = game.prototype_attr(proto, name) { property_defaults.insert((proto.to_ascii_lowercase(), id), value.into()); }
             }
         }
-        w.submarine_prototypes = game.prototype_names().filter(|n| game.prototype_attr(n, "Class") == Some("Submarine"))
+        let submarine_prototypes = game.prototype_names().filter(|n| game.prototype_attr(n, "Class") == Some("Submarine"))
             .map(|n| (n.to_ascii_lowercase(), crate::script::submarine_api::Props::load(game, n))).collect();
-        w.intersection_radii = game.prototype_names().filter_map(|n| game.prototype_f32(n, "IntersectionRadius").map(|r| (n.to_ascii_lowercase(), r))).collect();
-        w.prefab_children = game
+        let intersection_radii = game.prototype_names().filter_map(|n| game.prototype_f32(n, "IntersectionRadius").map(|r| (n.to_ascii_lowercase(), r))).collect();
+        let prefab_children = game
             .prototype_names()
             .filter(|n| game.prototype_attr(n, "Class") == Some("ObjPrefab"))
             .filter_map(|n| {
@@ -705,7 +729,7 @@ impl World {
             .collect();
         // Пешеходы (`PhysicUnitPrototypeInfo::LoadFromXML`): `TurnSpeed` — в градусах.
         let d = crate::walkers::Props::default();
-        w.walker_props = game
+        let walker_props = game
             .prototype_names()
             .filter(|n| game.prototype_attr(n, "Class") == Some("PhysicUnit"))
             .map(|n| {
@@ -713,6 +737,52 @@ impl World {
                 (n.to_ascii_lowercase(), crate::walkers::Props { walk_speed: f("WalkSpeed", d.walk_speed), turn_speed: f("TurnSpeed", 1.0).to_radians(), max_stand: f("MaxStandTime", d.max_stand) })
             })
             .collect();
+        let ws = Rc::new(WorldStatic {
+            items, affixes, gadget_db, matrices, formation, team_formations, classes, default_parts, slot_trees, load_points,
+            mass_defaults, initial_bindings, property_defaults, submarine_prototypes, intersection_radii, prefab_children, walker_props,
+        });
+        *cell.borrow_mut() = Some((game.root.clone(), ws.clone()));
+        ws
+    })
+}
+
+impl World {
+    /// Реестр из `dynamicscene.xml` карты.
+    pub fn load(game: &Game, map_dir: &Path, level_name: &str, level_size: f32) -> Self {
+        Self::load_after(game, map_dir, level_name, level_size, 0)
+    }
+
+    /// Карта, номера объектов которой начинаются с `first_id`: номера `0..first_id` пусты (там
+    /// встанут объекты, переехавшие с прежней карты со своими номерами, — `AddWithOwnObjId`), а
+    /// счётчик номеров идёт дальше, как `m_lastId` сервера, не сбрасываемый переездом.
+    pub fn load_after(game: &Game, map_dir: &Path, level_name: &str, level_size: f32, first_id: usize) -> Self {
+        // Таблицы, зависящие только от игры (прототипы, предметы, аффиксы, гаджеты, гнёзда, привязки), считаются один раз
+        // за запуск: каждая карта и главное меню раньше заново перебирали все прототипы (~140 мс на Android).
+        let ws = world_static(game);
+        let mut w = World {
+            level_name: level_name.to_string(),
+            level_size,
+            pass_cell: 16.0,
+            relations: std::rc::Rc::new(std::cell::RefCell::new(game.relations().clone())),
+            items: ws.items.clone(),
+            affixes: ws.affixes.clone(),
+            gadget_db: ws.gadget_db.clone(),
+            matrices: ws.matrices.clone(),
+            formation: ws.formation.clone(),
+            team_formations: ws.team_formations.clone(),
+            classes: ws.classes.clone(),
+            default_parts: ws.default_parts.clone(),
+            slot_trees: ws.slot_trees.clone(),
+            load_points: ws.load_points.clone(),
+            mass_defaults: ws.mass_defaults.clone(),
+            initial_bindings: ws.initial_bindings.clone(),
+            property_defaults: ws.property_defaults.clone(),
+            submarine_prototypes: ws.submarine_prototypes.clone(),
+            intersection_radii: ws.intersection_radii.clone(),
+            prefab_children: ws.prefab_children.clone(),
+            walker_props: ws.walker_props.clone(),
+            ..Default::default()
+        };
         let scene = crate::level::read_scene(game, &crate::level::map_file(map_dir, "dynamicscene.xml")).ok();
         w.dynamic = crate::dynquests::Manager::load(game, map_dir, scene.as_ref());
         w.schwarz_money = game.config_str("cp_schwarzIncludesMoney").is_none_or(|v| !matches!(v.trim(), "no" | "0" | "false"));
