@@ -1001,21 +1001,70 @@ impl Physics {
         self.pass_body = Some(body);
     }
 
+    /// Главное меню: рельеф, проходимость и стены есть, а твёрдые тела обстановки и ломаемые не ставим — мир
+    /// под меню не играется (камера и скрипты), а на Android это тысячи коллайдеров и лучей (~0,1–0,2 с старта).
+    pub fn add_statics_menu(&mut self, game: &Game, level: &Level) -> usize {
+        self.water_surface = Some(level.water.clone());
+        self.add_pass_walls(level);
+        self.load_soil(game, level);
+        self.refresh_queries(true);
+        0
+    }
+
     pub fn add_statics(&mut self, game: &Game, level: &Level) -> usize {
         self.water_surface = Some(level.water.clone());
         self.add_pass_walls(level);
         self.load_soil(game, level);
         let mut models: HashMap<&str, Option<std::sync::Arc<gam::Model>>> = HashMap::new();
         // Формы столкновений модели (тримеш + геомы) от экземпляра не зависят: строим один раз на (модель, масштаб),
-        // остальные экземпляры вставляют тот же `SharedShape` (ссылка). На r1m1 2386 твёрдых тел из ~сотни моделей —
-        // прежде тримеш и его дерево строились заново на каждый куст и забор (~0,3 с на Android).
-        let mut shapes: HashMap<(&str, [u32; 3]), Vec<(SharedShape, Isometry3<f32>)>> = HashMap::new();
+        // остальные экземпляры вставляют тот же `SharedShape` (ссылка). Уникальные пары считаем параллельно: на r1m1
+        // 2386 твёрдых тел из ~сотни моделей, и деревья тримешей — заметная часть запуска карты.
+        let mut solid_keys: Vec<(&str, Vec3, [u32; 3])> = Vec::new();
+        {
+            let mut seen: std::collections::HashSet<(&str, [u32; 3])> = std::collections::HashSet::new();
+            for p in level.placements.iter().filter(|p| p.solid) {
+                let bits = p.scale.to_array().map(f32::to_bits);
+                if seen.insert((p.model.as_str(), bits)) {
+                    models.entry(p.model.as_str()).or_insert_with(|| game.model_file(&p.model).and_then(|f| gam::Model::shared(&f).ok()));
+                    solid_keys.push((p.model.as_str(), p.scale, bits));
+                }
+            }
+        }
+        let solid_threads = std::thread::available_parallelism().map_or(1, |n| n.get()).clamp(1, 8).min(solid_keys.len().max(1));
+        let shapes: HashMap<(&str, [u32; 3]), Vec<(SharedShape, Isometry3<f32>)>> = if solid_threads <= 1 || solid_keys.len() <= 1 {
+            solid_keys.iter().filter_map(|&(name, scale, bits)| {
+                let model = models.get(name)?.as_ref()?;
+                Some(((name, bits), model_solid_shapes(model, scale)))
+            }).collect()
+        } else {
+            let chunk = solid_keys.len().div_ceil(solid_threads);
+            let models_ref = &models;
+            let parts: Vec<Vec<(&str, [u32; 3], Vec<(SharedShape, Isometry3<f32>)>)>> = std::thread::scope(|scope| {
+                let handles: Vec<_> = solid_keys.chunks(chunk).map(|part| {
+                    scope.spawn(move || {
+                        part.iter().filter_map(|&(name, scale, bits)| {
+                            let model = models_ref.get(name)?.as_ref()?;
+                            Some((name, bits, model_solid_shapes(model, scale)))
+                        }).collect::<Vec<_>>()
+                    })
+                }).collect();
+                handles.into_iter().map(|h| h.join().unwrap_or_else(|_| std::panic::resume_unwind(Box::new("поток форм столкновений")))).collect()
+            });
+            let mut merged = HashMap::new();
+            for part in parts {
+                for (name, bits, list) in part {
+                    merged.insert((name, bits), list);
+                }
+            }
+            merged
+        };
         let mut count = 0;
         for (index, p) in level.placements.iter().enumerate().filter(|(_, p)| p.solid) {
-            let model = models.entry(p.model.as_str()).or_insert_with(|| game.model_file(&p.model).and_then(|f| gam::Model::shared(&f).ok()));
-            let Some(model) = model else { continue };
+            if models.get(p.model.as_str()).and_then(|m| m.as_ref()).is_none() {
+                continue;
+            }
             let key = (p.model.as_str(), p.scale.to_array().map(f32::to_bits));
-            let list = shapes.entry(key).or_insert_with(|| model_solid_shapes(model, p.scale));
+            let Some(list) = shapes.get(&key) else { continue };
             let place = iso(p.pos, p.rot);
             let mut added = Vec::with_capacity(list.len());
             for (shape, local) in list.iter() {

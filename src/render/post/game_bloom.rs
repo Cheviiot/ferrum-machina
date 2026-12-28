@@ -1,5 +1,6 @@
 //! Сведение блума игровым пиксельным шейдером из `data/shaders`.
 
+use anyhow::Context;
 use wgpu::*;
 
 pub(super) struct GameBloom {
@@ -25,23 +26,58 @@ impl GameBloom {
     }
 
     fn compile(device: &Device, path: &std::path::Path, format: TextureFormat, (width, height): (u32, u32)) -> anyhow::Result<Self> {
-        let (mut shader, registers) = super::super::dx9::assemble(path)?;
-        let mut bindings = Vec::new();
-        for (_, global) in shader.global_variables.iter_mut() {
-            let Some(binding) = &mut global.binding else { continue };
-            binding.binding = match (binding.group, binding.binding) {
-                (2, binding @ 0..=1) => binding,
-                (2, binding @ 16..=17) => binding - 14,
-                (3, 0) => 4,
-                _ => anyhow::bail!("неизвестная привязка в шейдере сведения блума: {binding:?}"),
-            };
-            binding.group = 0;
-            bindings.push(binding.binding);
-        }
-        let info = naga::valid::Validator::new(Default::default(), Default::default()).validate(&shader)?;
-        let shader = naga::back::wgsl::write_string(&shader, &info, naga::back::wgsl::WriterFlags::empty())?;
+        // Сборка игрового `.asm` (MojoShader → SPIR-V → Naga → WGSL) на Android/эмуляторе занимает
+        // сотни миллисекунд при каждом запуске. Результат (WGSL и номера регистров-коэффициентов)
+        // кэшируем на диск рядом с кэшем Naga: в тёплом запуске остаётся только создать модуль и конвейер.
+        let source = std::fs::read(path).with_context(|| format!("не открыть {}", path.display()))?;
+        let hash = crate::render::fnv1a64(&source) ^ 0x626c_6f6f_6d31_0001;
+        let cache_path = crate::render::shader_cache_dir().map(|d| d.join(format!("bloom_{hash:016x}.txt")));
+        let parse_list = |line: &str, prefix: &str| -> Option<Vec<u32>> {
+            let rest = line.strip_prefix(prefix)?;
+            if rest.is_empty() { Some(Vec::new()) } else { rest.split(',').map(|v| v.parse::<u32>().ok()).collect() }
+        };
+        let cached = cache_path.as_ref().and_then(|p| std::fs::read_to_string(p).ok()).and_then(|text| {
+            let mut lines = text.splitn(3, '\n');
+            let regs = parse_list(lines.next()?, "registers ")?;
+            let binds = parse_list(lines.next()?, "bindings ")?;
+            Some((regs.into_iter().map(|v| v as usize).collect::<Vec<_>>(), binds, lines.next()?.to_string()))
+        });
+        let (registers, bindings, fragment_wgsl) = match cached {
+            Some(hit) => {
+                hit
+            }
+            None => {
+                let (mut shader, registers) = super::super::dx9::assemble(path)?;
+                let mut bindings = Vec::new();
+                for (_, global) in shader.global_variables.iter_mut() {
+                    let Some(binding) = &mut global.binding else { continue };
+                    binding.binding = match (binding.group, binding.binding) {
+                        (2, binding @ 0..=1) => binding,
+                        (2, binding @ 16..=17) => binding - 14,
+                        (3, 0) => 4,
+                        _ => anyhow::bail!("неизвестная привязка в шейдере сведения блума: {binding:?}"),
+                    };
+                    binding.group = 0;
+                    bindings.push(binding.binding);
+                }
+                let info = naga::valid::Validator::new(Default::default(), Default::default()).validate(&shader)?;
+                let wgsl = naga::back::wgsl::write_string(&shader, &info, naga::back::wgsl::WriterFlags::empty())?;
+                if let Some(cache_path) = &cache_path {
+                    if let Some(dir) = cache_path.parent() {
+                        let _ = std::fs::create_dir_all(dir);
+                    }
+                    let list = |v: &[u32]| v.iter().map(u32::to_string).collect::<Vec<_>>().join(",");
+                    let body = format!("registers {}\nbindings {}\n{wgsl}", registers.iter().map(usize::to_string).collect::<Vec<_>>().join(","), list(&bindings));
+                    let tmp = cache_path.with_extension(format!("tmp{}", std::process::id()));
+                    if std::fs::write(&tmp, body).is_ok() {
+                        let _ = std::fs::rename(&tmp, cache_path);
+                    }
+                }
+                (registers, bindings, wgsl)
+            }
+        };
         device.push_error_scope(ErrorFilter::Validation);
-        let fragment = crate::render::cached_shader_module(device, (shader).to_string());
+        let fragment = crate::render::cached_shader_module(device, fragment_wgsl);
         let vertex = crate::render::cached_shader_module(device, (r#"
                 struct Quad {
                     @builtin(position) clip: vec4f,

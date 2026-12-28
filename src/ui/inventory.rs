@@ -438,7 +438,7 @@ pub struct Inventory {
     /// своим списком людей, другое въезжает со своим. Одно общее окно меняло список прямо в уезжающем окне.
     bars: [Option<super::bar::BarView>; 2],
     talk: Option<super::bar::TalkView>,
-    replies: crate::dialogs::Replies,
+    replies: std::sync::Arc<crate::dialogs::Replies>,
     conversation: Option<crate::dialogs::Conversation>,
     talking: bool,
     /// Разговор в пути (`SHOWTYPE_IN_FIELD`): панель открыта ради него и закроется с ним.
@@ -584,7 +584,7 @@ impl Inventory {
         let badge_tex = [ui.icon("ItemUncompatible"), ui.icon("ItemTooRich")];
         let bars = [super::bar::BarView::new(game, ui, panel), super::bar::BarView::new(game, ui, panel)];
         let talk = super::bar::TalkView::new(game, ui, panel);
-        let replies = crate::dialogs::Replies::load(game);
+        let replies = crate::dialogs::Replies::shared(game);
         println!("реплики: {}", replies.len());
         let questlog = super::journal::QuestLogView::new(game, ui, panel);
         let journal = super::journal::JournalView::new(game, ui, panel);

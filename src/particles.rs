@@ -1393,22 +1393,42 @@ impl Particles {
 
     /// Все системы карты заранее (на заставке): разбор `.psys` посреди боя давал фриз на первом эффекте каждого вида.
     /// Возвращает их текстуры и модели частиц — рендеру, чтобы и их загрузить заранее.
+    fn collect_preload(sys: &System, textures: &mut Vec<std::path::PathBuf>, models: &mut Vec<String>) {
+        let frames = sys.animation.as_ref().map_or(sys.texture.as_slice(), |a| a.frames.as_slice());
+        for t in frames {
+            if !textures.contains(t) {
+                textures.push(t.clone());
+            }
+        }
+        if !sys.model.is_empty() && !models.contains(&sys.model) {
+            models.push(sys.model.clone());
+        }
+    }
+
     pub fn preload(&mut self, game: &Game) -> (Vec<std::path::PathBuf>, Vec<String>) {
         let mut ids: Vec<String> = self.files.keys().cloned().collect();
         ids.sort();
         let (mut textures, mut models) = (Vec::new(), Vec::new());
         for id in ids {
             let Some(s) = self.system(game, &id) else { continue };
-            let sys = &self.systems[s];
-            let frames = sys.animation.as_ref().map_or(sys.texture.as_slice(), |a| a.frames.as_slice());
-            for t in frames {
-                if !textures.contains(t) {
-                    textures.push(t.clone());
-                }
-            }
-            if !sys.model.is_empty() && !models.contains(&sys.model) {
-                models.push(sys.model.clone());
-            }
+            Self::collect_preload(&self.systems[s], &mut textures, &mut models);
+        }
+        (textures, models)
+    }
+
+    /// Остались ли ещё не разобранные системы частиц (для постепенной предзагрузки после первого кадра).
+    pub fn has_pending_preload(&self) -> bool {
+        self.files.keys().any(|id| !self.by_id.contains_key(&id.trim().to_ascii_uppercase()))
+    }
+
+    /// Разобрать до `limit` ещё не загруженных систем и вернуть их новые текстуры/модели.
+    pub fn preload_batch(&mut self, game: &Game, limit: usize) -> (Vec<std::path::PathBuf>, Vec<String>) {
+        let mut ids: Vec<String> = self.files.keys().filter(|id| !self.by_id.contains_key(&id.trim().to_ascii_uppercase())).cloned().collect();
+        ids.sort();
+        let (mut textures, mut models) = (Vec::new(), Vec::new());
+        for id in ids.into_iter().take(limit) {
+            let Some(s) = self.system(game, &id) else { continue };
+            Self::collect_preload(&self.systems[s], &mut textures, &mut models);
         }
         (textures, models)
     }

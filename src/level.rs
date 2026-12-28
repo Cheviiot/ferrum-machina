@@ -740,7 +740,9 @@ fn read_scene_raw(file: &std::path::Path) -> Result<xml::Element> {
             return Ok(e);
         }
     }
-    xml::load(file)
+    // Сцену читает и `Level::load`, и `world::World::load` (в том же запуске): общий разобранный кэш XML,
+    // отсюда только копия дерева под правки конкретной загрузки.
+    xml::load_shared(file).map(|doc| doc.as_ref().clone())
 }
 
 /// `Settlement::AddChild`/`Town::AddChild` → `LinkToParent` → `SetBelong`.

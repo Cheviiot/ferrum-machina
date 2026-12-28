@@ -1032,6 +1032,12 @@ pub struct Renderer {
     /// вариант повреждений (`cfg`) или скин остова берёт их отсюда — иначе каждый отбитый кусок в бою перечитывал модель
     /// с диска и строил её заново (шаг 3–11 мс).
     dynamic_parts: HashMap<String, DynamicParts>,
+    /// Модели частиц, отложенные на постепенную сборку после первого кадра главного меню.
+    preload_queue: Vec<ModelKey>,
+    /// Текстуры частиц, отложенные туда же (пакетное создание привязок после первого кадра).
+    preload_textures: Vec<PathBuf>,
+    /// В главном меню ещё не разобраны определения систем частиц (делаем порциями после первого кадра).
+    preload_particles: bool,
     /// Логотипы: модель, группировка → номер логотипа, логотип подвижной по её номеру.
     logos: Option<std::sync::Arc<gam::Model>>,
     belong_logos: HashMap<i32, usize>,
@@ -1054,8 +1060,10 @@ pub struct Renderer {
     identity: wgpu::Buffer,
     water: water::WaterPass,
     water_reflection: Reusable<planar::Planar>,
-    /// Куб окружения динамических отражений (№208).
-    env_cube: Reusable<envcube::EnvCube>,
+    /// Куб окружения динамических отражений (№208): создаётся по надобности (опция «Динамические»),
+    /// в остальных режимах — только пустой куб `env_dummy`.
+    env_cube: Option<envcube::EnvCube>,
+    env_dummy: wgpu::TextureView,
     /// Сцена для трассировки отражений (№209) — у устройства, которое умеет лучи.
     ray: Option<raytrace::RayTrace>,
     /// Откуда снимать куб окружения и чья машина в него не идёт (`set_env_probe`).
@@ -1150,6 +1158,11 @@ static PIPELINE_CACHE_FILE: std::sync::OnceLock<std::path::PathBuf> = std::sync:
 /// занимает десятки-сотни миллисекунд на модуль и повторялся при каждом запуске.
 static NAGA_CACHE_DIR: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
 
+/// Папка дискового кэша шейдеров (`shader_cache/<версия>`): Naga IR и разобранные игровые шейдеры.
+pub(crate) fn shader_cache_dir() -> Option<&'static std::path::Path> {
+    NAGA_CACHE_DIR.get().map(|p| p.as_path())
+}
+
 /// Кэш конвейеров для дескрипторов `create_render_pipeline`/`create_compute_pipeline` (`cache`).
 pub(crate) fn pipeline_cache_ref() -> Option<&'static wgpu::PipelineCache> {
     PIPELINE_CACHE.get()
@@ -1201,7 +1214,7 @@ pub fn save_pipeline_cache() {
 
 const NAGA_CACHE_MAGIC: &[u8; 8] = b"FMNGIR01";
 
-fn fnv1a64(data: &[u8]) -> u64 {
+pub(crate) fn fnv1a64(data: &[u8]) -> u64 {
     let mut h = 0xcbf2_9ce4_8422_2325u64;
     for &b in data {
         h ^= u64::from(b);
@@ -2349,7 +2362,6 @@ fn join_thread<T>(h: std::thread::ScopedJoinHandle<'_, T>, what: &str) -> T {
     h.join().unwrap_or_else(|_| std::panic::resume_unwind(Box::new(format!("поток {what}"))))
 }
 
-
 /// Собрать модель в кэш подвижных: разобрать `.gam` (общий кэш), материалы скина и буферы мешей.
 /// Вынесено из `Renderer::cached`, чтобы параллельная предзагрузка могла работать со своими локальными картами.
 #[allow(clippy::too_many_arguments)]
@@ -2693,8 +2705,7 @@ impl Renderer {
                 carried_grade.take().unwrap_or_else(|| grade::GradePass::new(&device, format, width, height)),
                 terrainshadow::TerrainShadow::new(&device, &queue, level),
             ));
-            // Интерфейс (и предзагрузка текстур меню, если пути переданы) — отдельной задачей: на Android 598
-            // текстур меню (~0,06 с) раньше грузились уже после сборки рендера, теперь идут параллельно с проходами.
+            // Интерфейс (и предзагрузка текстур меню, если пути переданы) — отдельной задачей.
             let (dev, q, ui_job, ui_paths) = (&device, &queue, &mut carried_ui, &preload_ui);
             let h_ui = scope.spawn(move || {
                 let mut ui = ui_job.take().unwrap_or_else(|| ui::UiPass::new(dev, q, format));
@@ -2709,7 +2720,10 @@ impl Renderer {
                 let water = water::WaterPass::new(&device, &queue, SCENE_FORMAT, &globals_layout, (samples, rt_reflections), game, level, &planar.view, &refraction);
                 (planar, water, refraction)
             });
-            let h_envcube = scope.spawn(|| carried_envcube.take().unwrap_or_else(|| envcube::EnvCube::new(&device, format, &scene_layouts)));
+            let h_envcube = scope.spawn(|| {
+                let need_env = !rt_reflections && graphics.reflections == crate::graphics::Reflections::Dynamic;
+                carried_envcube.take().or_else(|| need_env.then(|| envcube::EnvCube::new(&device, format, &scene_layouts)))
+            });
             let h_shadow = scope.spawn(|| {
                 if let Some(p) = carried_shadow.take() {
                     return p;
@@ -3140,7 +3154,12 @@ impl Renderer {
         }
         stats.textures = factory.textures.len();
 
-        let globals_bind = globals_bind_group(&device, &globals_layout, &globals_buffer, (&lightmap, &lightmap), (&cloud_maps.0, &cloud_maps.1), &shadow_array, &shadow_sampler, &ssr.history, &light_pass, [&env_cube.views[0], &env_cube.views[1]], froxel.view(), terrain_shadow.view(), &ao.view, &puddle_basins, &vehicle_sky_buffer, ray.as_ref());
+        let env_dummy = envcube::empty_cube(&device, format);
+        let env_views = match &env_cube {
+            Some(e) => [&e.views[0], &e.views[1]],
+            None => [&env_dummy, &env_dummy],
+        };
+        let globals_bind = globals_bind_group(&device, &globals_layout, &globals_buffer, (&lightmap, &lightmap), (&cloud_maps.0, &cloud_maps.1), &shadow_array, &shadow_sampler, &ssr.history, &light_pass, env_views, froxel.view(), terrain_shadow.view(), &ao.view, &puddle_basins, &vehicle_sky_buffer, ray.as_ref());
         let tracer_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("tracers"),
             size: (MAX_TRACERS * 6 * 12) as u64,
@@ -3248,6 +3267,9 @@ impl Renderer {
             collect_effects: false,
             dynamic_cache,
             dynamic_parts,
+            preload_queue: Vec::new(),
+            preload_textures: Vec::new(),
+            preload_particles: false,
             logos,
             belong_logos,
             logo_materials,
@@ -3277,7 +3299,8 @@ impl Renderer {
             airflow: Default::default(),
             water,
             water_reflection: Reusable::new(water_reflection),
-            env_cube: Reusable::new(env_cube),
+            env_cube,
+            env_dummy,
             ray,
             env_probe: None,
             rays_player: None,
@@ -3340,27 +3363,60 @@ impl Renderer {
         let t = std::time::Instant::now();
         // Модели и текстуры машин — в файловый кэш фоном (первая встреча машины не ждёт диск).
         crate::perf::warm(&game.root);
-        let (textures, models) = self.particles.preload(game);
-        let n_textures = textures.len();
-        let n_models = models.len();
         if self.main_menu {
-            // В главном меню текстуры частиц до игры не нужны: грузим их в общий кэш текстур фоновым потоком
-            // (при первом эффекте на карте они уже готовы), не задерживая показ меню (~0,1–0,15 с на Android).
-            let (device, queue) = (self.device.clone(), self.queue.clone());
-            let _ = std::thread::Builder::new().name("частицы фоново".into()).spawn(move || {
-                for path in &textures {
-                    let _ = cached_particle_texture(&device, &queue, path);
-                }
-            });
+            // В главном меню частицы до игры не нужны: ни определения систем, ни текстуры, ни модели не
+            // разбираем до первого кадра — всё это делает `preload_step` порциями после показа меню, а в
+            // карту кэш частиц переносится (`RendererCarry`).
+            self.preload_particles = true;
         } else {
+            let (textures, models) = self.particles.preload(game);
+            let n_textures = textures.len();
+            let n_models = models.len();
             self.particle_pass.preload(&self.device, &self.queue, &textures);
+            // Модели частиц собираем параллельно по потокам (свои локальные dynamic_cache/dynamic_parts, затем
+            // слияние): на Android это ~0,1 с одного потока.
+            self.prefetch_models(game, &models);
+            let _ = crate::perf::take();
+            println!("заранее: частицы — {} текстур, {} моделей, {:.0} мс", n_textures, n_models, t.elapsed().as_secs_f64() * 1000.0);
         }
-        // Модели частиц собираем параллельно по потокам (свои локальные dynamic_cache/dynamic_parts, затем
-        // слияние): на Android это ~0,1 с одного потока. В главном меню кэш переносится в карту (`RendererCarry`),
-        // поэтому при загрузке карты частицы уже готовы.
-        self.preload_models(game, &models);
-        let _ = crate::perf::take();
-        println!("заранее: частицы — {} текстур, {} моделей, {:.0} мс", n_textures, n_models, t.elapsed().as_secs_f64() * 1000.0);
+    }
+
+    /// Есть ли отложенные на постепенную сборку частицы главного меню (определения, текстуры, модели).
+    pub fn has_pending_preload(&self) -> bool {
+        self.preload_particles || !self.preload_queue.is_empty() || !self.preload_textures.is_empty()
+    }
+
+    /// Собрать очередную порцию отложенных частиц главного меню, не задерживая первый кадр.
+    pub fn preload_step(&mut self, game: &Game, budget: std::time::Duration) {
+        let started = std::time::Instant::now();
+        if self.preload_particles {
+            let (textures, models) = self.particles.preload_batch(game, 4);
+            for t in textures {
+                if !self.preload_textures.contains(&t) {
+                    self.preload_textures.push(t);
+                }
+            }
+            for m in models {
+                let key = (m.to_ascii_lowercase(), 0, 0);
+                if !self.dynamic_cache.contains_key(&key) && !self.preload_queue.contains(&key) {
+                    self.preload_queue.push(key);
+                }
+            }
+            if !self.particles.has_pending_preload() {
+                self.preload_particles = false;
+            }
+        }
+        if !self.preload_textures.is_empty() {
+            let n = self.preload_textures.len().min(3);
+            let batch: Vec<PathBuf> = self.preload_textures.drain(..n).collect();
+            self.particle_pass.preload(&self.device, &self.queue, &batch);
+        }
+        while let Some(key) = self.preload_queue.pop() {
+            let _ = self.cached(game, &key);
+            if started.elapsed() >= budget {
+                break;
+            }
+        }
     }
 
     /// Свет и туман погоды на время суток (`WeatherManager`): цвета, солнце, тени, туман, облака,
@@ -3456,7 +3512,12 @@ impl Renderer {
     /// Группа 0 со своим буфером данных кадра (зеркало воды, грани куба окружения): с кубами окружения (`env`) или
     /// с пустыми.
     fn globals_group(&self, buffer: &wgpu::Buffer, env: bool) -> wgpu::BindGroup {
-        let cubes = if env { [&self.env_cube.views[0], &self.env_cube.views[1]] } else { [&self.env_cube.dummy; 2] };
+        let cubes = if env && self.env_cube.is_some() {
+            let e = self.env_cube.as_ref().expect("куб окружения");
+            [&e.views[0], &e.views[1]]
+        } else {
+            [&self.env_dummy; 2]
+        };
         globals_bind_group(&self.device, &self.globals_layout, buffer, (&self.lightmap_view, &self.lightmap_prev), (&self.cloud_maps.0, &self.cloud_maps.1), &self.shadow_array, &self.shadow_sampler, &self.ssr.history, &self.lights, cubes, self.froxel.view(), self.terrain_shadow.view(), &self.ao.view, &self.puddle_basins, &self.vehicle_sky_buffer, self.ray.as_ref())
     }
 
@@ -3475,8 +3536,10 @@ impl Renderer {
     pub fn scene_lighting_building(&self) -> bool {
         let rays_pending = self.graphics.ray_traced()
             && self.ray.as_ref().is_some_and(|r| r.pending);
-        rays_pending || (!self.graphics.ray_traced()
-            && self.graphics.reflections == crate::graphics::Reflections::Dynamic && self.env_cube.building())
+        let env_pending = !self.graphics.ray_traced()
+            && self.graphics.reflections == crate::graphics::Reflections::Dynamic
+            && self.env_cube.as_ref().is_none_or(|e| e.building());
+        rays_pending || env_pending
     }
 
     /// Текстура купола неба (облака или звёзды), повторяющаяся по краям.
@@ -3858,8 +3921,8 @@ impl Renderer {
                     wgpu::BindGroupEntry { binding: 11, resource: wgpu::BindingResource::TextureView(&self.cloud_maps.0) },
                     wgpu::BindGroupEntry { binding: 12, resource: wgpu::BindingResource::TextureView(&self.cloud_maps.1) },
                     wgpu::BindGroupEntry { binding: 13, resource: wgpu::BindingResource::Sampler(&self.clamp_sampler) },
-                    wgpu::BindGroupEntry { binding: 14, resource: wgpu::BindingResource::TextureView(&self.env_cube.dummy) },
-                    wgpu::BindGroupEntry { binding: 22, resource: wgpu::BindingResource::TextureView(&self.env_cube.dummy) },
+                    wgpu::BindGroupEntry { binding: 14, resource: wgpu::BindingResource::TextureView(&self.env_dummy) },
+                    wgpu::BindGroupEntry { binding: 22, resource: wgpu::BindingResource::TextureView(&self.env_dummy) },
                     // Сетка воздуха (№210): окно её не читает (`fog_opts.x` ≤ 1 выше), но место в группе обязано быть —
                     // без него wgpu падал при первом показе модели в окне (№214).
                     wgpu::BindGroupEntry { binding: 20, resource: wgpu::BindingResource::TextureView(self.froxel.view()) },
@@ -3977,13 +4040,13 @@ impl Renderer {
 
     /// Параллельная сборка кэша моделей (`dynamic_cache`/`dynamic_parts`) из списка имён: модели независимы,
     /// у каждого потока свои карты и `Stats`, после join результаты вливаются в кэш рендера.
-    fn preload_models(&mut self, game: &Game, models: &[String]) {
+    pub(crate) fn prefetch_models(&mut self, game: &Game, models: &[String]) {
         let todo: Vec<ModelKey> = models.iter().map(|m| (m.to_ascii_lowercase(), 0, 0)).filter(|k| !self.dynamic_cache.contains_key(k)).collect();
         if todo.is_empty() {
             return;
         }
         let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).clamp(1, 8).min(todo.len());
-        if threads <= 1 {
+        if threads <= 1 || todo.len() <= 1 {
             for key in &todo {
                 let _ = self.cached(game, key);
             }
@@ -4137,9 +4200,8 @@ impl Renderer {
     /// Заранее прочитать и загрузить материалы/текстуры моделей в кэш подвижных (без выдачи узла) — чтобы
     /// `add_dynamic` для частей машины потом не читал их с диска и не собирал материалы в кадре загрузки.
     pub(crate) fn prefetch_dynamic<'a>(&mut self, game: &Game, models: impl IntoIterator<Item = &'a str>) {
-        for model in models {
-            let _ = self.cached(game, &(model.to_ascii_lowercase(), 0, 0));
-        }
+        let list: Vec<String> = models.into_iter().map(str::to_string).collect();
+        self.prefetch_models(game, &list);
     }
 
     /// `ModelEffectList::adjustModelEffects` подвижной: эффекты рождаются на точках модели (`GetBoneMatrix(lp)`).
@@ -5810,12 +5872,19 @@ impl Renderer {
         let reflections = if rays { 4.0 } else { self.graphics.reflections as u8 as f32 };
         self.globals.options = [ambient, sun, reflections, 0.0];
         let dynamic = !rays && self.graphics.reflections == crate::graphics::Reflections::Dynamic;
+        if dynamic && self.env_cube.is_none() {
+            let layouts = SceneLayouts { globals: &self.globals_layout, sky: &self.sky_layout, terrain: &self.terrain_layout, material: &self.material_layout };
+            self.env_cube = Some(envcube::EnvCube::new(&self.device, self.format, &layouts));
+            self.rebuild_globals_bind();
+        }
         if !dynamic {
-            self.env_cube.reset();
+            if let Some(e) = &self.env_cube {
+                e.reset();
+            }
         }
         // Кубы, которые увидят шейдеры кадра: `draw` ниже может закончить круг и положить новый (№250).
         let probe_at = self.env_probe.map_or(camera.pos, |(p, _)| p);
-        (self.globals.probe, self.globals.probe_b) = dynamic.then(|| self.env_cube.begin(probe_at)).flatten().unwrap_or_default();
+        (self.globals.probe, self.globals.probe_b) = dynamic.then(|| self.env_cube.as_ref().and_then(|e| e.begin(probe_at))).flatten().unwrap_or_default();
         static MIRROR: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
         let mirror = *MIRROR.get_or_init(|| std::env::var("EXM_DEBUG_MIRROR").ok().and_then(|v| v.parse::<u8>().ok()).unwrap_or(0));
         let improved = self.graphics.lights != crate::graphics::Lights::Original;
@@ -5966,7 +6035,7 @@ impl Renderer {
         lap(6, &mut self.prof);
         if !light_views.is_empty() {
             let terrain = (&self.terrain_vertices, &self.terrain_indices, self.terrain_chunks.as_slice());
-            self.lights.draw_shadows(&mut encoder, &self.queue, &self.shadow_pipes.pipeline, &self.models, &self.grass, &self.dynamic, &self.dynamic_group, &light_views, camera.pos, grass_far, terrain);
+            self.lights.draw_shadows(&self.device, &mut encoder, &self.queue, &self.shadow_pipes.pipeline, &self.models, &self.grass, &self.dynamic, &self.dynamic_group, &light_views, camera.pos, grass_far, terrain);
             if let Some(t) = self.gpu_timer.as_mut() { t.mark(&mut encoder, "тени источников света"); }
         }
         lap(7, &mut self.prof);
@@ -5998,7 +6067,9 @@ impl Renderer {
         lap(8, &mut self.prof);
         // Куб окружения (№208) — очередные грани до кадра; лучи (№209) — сцена кадра.
         if dynamic {
-            self.env_cube.draw(self, &mut encoder, self.env_probe.map(|(_, g)| g));
+            if let Some(e) = &self.env_cube {
+                e.draw(self, &mut encoder, self.env_probe.map(|(_, g)| g));
+            }
             if let Some(t) = self.gpu_timer.as_mut() { t.mark(&mut encoder, "куб окружения"); }
         }
         if rays {

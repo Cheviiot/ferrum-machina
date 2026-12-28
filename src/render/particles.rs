@@ -437,7 +437,7 @@ impl ParticlePass {
         if todo.is_empty() {
             return;
         }
-        let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).clamp(1, 8).min(todo.len());
+        let threads = if todo.len() <= 8 { 1 } else { std::thread::available_parallelism().map_or(1, |n| n.get()).clamp(1, 8).min(todo.len()) };
         let results: Vec<(std::path::PathBuf, Option<wgpu::BindGroup>)> = if threads <= 1 {
             todo.iter()
                 .map(|p| {

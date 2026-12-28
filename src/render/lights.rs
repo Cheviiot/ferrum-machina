@@ -349,10 +349,13 @@ pub struct LightPass {
     /// Атлас карт теней кадра и кэш статики граней фонарей (те же клетки).
     pub shadow_atlas: wgpu::TextureView,
     cache: wgpu::TextureView,
-    clear_pipeline: wgpu::RenderPipeline,
-    copy_pipeline: wgpu::RenderPipeline,
-    terrain_pipeline: wgpu::RenderPipeline,
-    copy_bind: wgpu::BindGroup,
+    /// Конвейеры теней источников создаются при первом реальном источнике (`ensure_pipelines`): на картах
+    /// без горящих фонарей/фар (главное меню, день) они не нужны и их сборка только удлиняла запуск.
+    clear_pipeline: Option<wgpu::RenderPipeline>,
+    copy_pipeline: Option<wgpu::RenderPipeline>,
+    terrain_pipeline: Option<wgpu::RenderPipeline>,
+    copy_bind: Option<wgpu::BindGroup>,
+    face_layout: wgpu::BindGroupLayout,
     face_buffers: Vec<wgpu::Buffer>,
     /// Что записано в буфер матрицы каждой клетки (у фонарей матрицы не меняются — не писать каждый кадр).
     face_written: Vec<[f32; 20]>,
@@ -467,53 +470,6 @@ impl LightPass {
         };
         let shadow_atlas = atlas("light shadows", TILES_Y);
         let cache = atlas("light shadow cache", (POINT_SHADOWS * 6).div_ceil(TILES_X));
-        let terrain_shader = crate::render::cached_shader_module(device, ("
-                struct Face { vp: mat4x4<f32>, origin: vec4<f32> }
-                @group(0) @binding(0) var<uniform> face: Face;
-                @vertex fn vs(@location(0) p: vec3<f32>) -> @builtin(position) vec4<f32> {
-                    return face.vp * vec4<f32>(p - face.origin.xyz, 1.0);
-                }
-            ").to_string());
-        let terrain_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("terrain light shadows"), bind_group_layouts: &[face_layout], push_constant_ranges: &[],
-        });
-        let terrain_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("terrain light shadows"),
-            layout: Some(&terrain_layout),
-            vertex: wgpu::VertexState { module: &terrain_shader, entry_point: Some("vs"), buffers: &[super::POSITION_LAYOUT], compilation_options: Default::default() },
-            fragment: None,
-            primitive: Default::default(),
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: DEPTH_FORMAT, depth_write_enabled: true, depth_compare: wgpu::CompareFunction::LessEqual,
-                stencil: Default::default(),
-                bias: wgpu::DepthBiasState { constant: 2, slope_scale: 2.5, clamp: 0.0 },
-            }),
-            multisample: Default::default(),
-            multiview: None,
-            cache: crate::render::pipeline_cache_ref(),
-        });
-        let blit = crate::render::cached_shader_module(device, (BLIT).to_string());
-        let copy_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("light blit"),
-            entries: &[super::texture_entry(0, wgpu::TextureViewDimension::D2, wgpu::TextureSampleType::Depth)],
-        });
-        let copy_bind = device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("light blit"), layout: &copy_layout, entries: &[wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&cache) }] });
-        let blit_pipeline = |entry: &str, layouts: &[&wgpu::BindGroupLayout]| {
-            let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("light blit"), bind_group_layouts: layouts, push_constant_ranges: &[] });
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some("light blit"),
-                layout: Some(&layout),
-                vertex: wgpu::VertexState { module: &blit, entry_point: Some("vs"), buffers: &[], compilation_options: Default::default() },
-                fragment: Some(wgpu::FragmentState { module: &blit, entry_point: Some(entry), targets: &[], compilation_options: Default::default() }),
-                primitive: Default::default(),
-                depth_stencil: Some(wgpu::DepthStencilState { format: DEPTH_FORMAT, depth_write_enabled: true, depth_compare: wgpu::CompareFunction::Always, stencil: Default::default(), bias: Default::default() }),
-                multisample: Default::default(),
-                multiview: None,
-                cache: crate::render::pipeline_cache_ref(),
-            })
-        };
-        let clear_pipeline = blit_pipeline("clear", &[]);
-        let copy_pipeline = blit_pipeline("copy", &[&copy_layout]);
         // Матрица грани и `Cascade::wind` `shadow.wgsl` (xyz — начало координат, w = −1, без ветра).
         let face_buffers: Vec<wgpu::Buffer> = (0..LAYERS)
             .map(|_| device.create_buffer(&wgpu::BufferDescriptor { label: Some("light face"), size: 80, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false }))
@@ -538,10 +494,11 @@ impl LightPass {
             faces,
             shadow_atlas,
             cache,
-            clear_pipeline,
-            copy_pipeline,
-            terrain_pipeline,
-            copy_bind,
+            clear_pipeline: None,
+            copy_pipeline: None,
+            terrain_pipeline: None,
+            copy_bind: None,
+            face_layout: face_layout.clone(),
             face_buffers,
             face_written: vec![[f32::NAN; 20]; LAYERS],
             face_binds,
@@ -836,12 +793,68 @@ impl LightPass {
         }
     }
 
+    /// Создать конвейеры теней источников (лениво, при первом источнике).
+    fn ensure_pipelines(&mut self, device: &wgpu::Device) {
+        if self.clear_pipeline.is_some() {
+            return;
+        }
+        let terrain_shader = crate::render::cached_shader_module(device, ("
+                struct Face { vp: mat4x4<f32>, origin: vec4<f32> }
+                @group(0) @binding(0) var<uniform> face: Face;
+                @vertex fn vs(@location(0) p: vec3<f32>) -> @builtin(position) vec4<f32> {
+                    return face.vp * vec4<f32>(p - face.origin.xyz, 1.0);
+                }
+            ").to_string());
+        let terrain_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("terrain light shadows"), bind_group_layouts: &[&self.face_layout], push_constant_ranges: &[],
+        });
+        let terrain_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("terrain light shadows"),
+            layout: Some(&terrain_layout),
+            vertex: wgpu::VertexState { module: &terrain_shader, entry_point: Some("vs"), buffers: &[super::POSITION_LAYOUT], compilation_options: Default::default() },
+            fragment: None,
+            primitive: Default::default(),
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: DEPTH_FORMAT, depth_write_enabled: true, depth_compare: wgpu::CompareFunction::LessEqual,
+                stencil: Default::default(),
+                bias: wgpu::DepthBiasState { constant: 2, slope_scale: 2.5, clamp: 0.0 },
+            }),
+            multisample: Default::default(),
+            multiview: None,
+            cache: crate::render::pipeline_cache_ref(),
+        });
+        let blit = crate::render::cached_shader_module(device, (BLIT).to_string());
+        let copy_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("light blit"),
+            entries: &[super::texture_entry(0, wgpu::TextureViewDimension::D2, wgpu::TextureSampleType::Depth)],
+        });
+        let copy_bind = device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("light blit"), layout: &copy_layout, entries: &[wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&self.cache) }] });
+        let blit_pipeline = |entry: &str, layouts: &[&wgpu::BindGroupLayout]| {
+            let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("light blit"), bind_group_layouts: layouts, push_constant_ranges: &[] });
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("light blit"),
+                layout: Some(&layout),
+                vertex: wgpu::VertexState { module: &blit, entry_point: Some("vs"), buffers: &[], compilation_options: Default::default() },
+                fragment: Some(wgpu::FragmentState { module: &blit, entry_point: Some(entry), targets: &[], compilation_options: Default::default() }),
+                primitive: Default::default(),
+                depth_stencil: Some(wgpu::DepthStencilState { format: DEPTH_FORMAT, depth_write_enabled: true, depth_compare: wgpu::CompareFunction::Always, stencil: Default::default(), bias: Default::default() }),
+                multisample: Default::default(),
+                multiview: None,
+                cache: crate::render::pipeline_cache_ref(),
+            })
+        };
+        self.clear_pipeline = Some(blit_pipeline("clear", &[]));
+        self.copy_pipeline = Some(blit_pipeline("copy", &[&copy_layout]));
+        self.copy_bind = Some(copy_bind);
+        self.terrain_pipeline = Some(terrain_pipeline);
+    }
+
     /// Карты теней кадра. Фонарь: статика — в кэш граней, когда он получил место или рядом сдвинулась статика; грань с
     /// подвижными моделями (или с ними в прошлой карте) — копия кэша и поверх подвижные, остальные остаются. Фара —
     /// статика и подвижные в её конусе каждый кадр. Сначала проход кэша, потом проход кадра. Трава отбрасывает тень
     /// вместе со статикой — вырезом по альфе своей текстуры (`shadow.wgsl`).
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn draw_shadows(&mut self, encoder: &mut wgpu::CommandEncoder, queue: &wgpu::Queue, pipeline: &wgpu::RenderPipeline, models: &[ModelGpu], grass: &[ModelGpu], dynamic: &[ModelGpu], groups: &HashMap<usize, u32>, views: &[View], eye: Vec3, grass_far: f32, terrain: (&wgpu::Buffer, &wgpu::Buffer, &[super::Chunk])) {
+    pub(super) fn draw_shadows(&mut self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, queue: &wgpu::Queue, pipeline: &wgpu::RenderPipeline, models: &[ModelGpu], grass: &[ModelGpu], dynamic: &[ModelGpu], groups: &HashMap<usize, u32>, views: &[View], eye: Vec3, grass_far: f32, terrain: (&wgpu::Buffer, &wgpu::Buffer, &[super::Chunk])) {
         let moved = std::mem::take(&mut self.moved);
         let mut matrices: Vec<[f32; 16]> = Vec::new();
         let mut ops = Vec::new();
@@ -915,6 +928,7 @@ impl LightPass {
         if ops.is_empty() {
             return;
         }
+        self.ensure_pipelines(device);
         if !matrices.is_empty() {
             queue.write_buffer(&self.casters, 0, bytemuck::cast_slice(&matrices));
         }
@@ -949,14 +963,14 @@ impl LightPass {
                 pass.set_viewport(x as f32, y as f32, SHADOW_SIZE as f32, SHADOW_SIZE as f32, 0.0, 1.0);
                 pass.set_scissor_rect(x, y, SHADOW_SIZE, SHADOW_SIZE);
                 if op.copy {
-                    pass.set_pipeline(&self.copy_pipeline);
-                    pass.set_bind_group(0, &self.copy_bind, &[]);
+                    pass.set_pipeline(self.copy_pipeline.as_ref().expect("конвейеры теней источников"));
+                    pass.set_bind_group(0, self.copy_bind.as_ref().expect("привязка копирования теней"), &[]);
                 } else {
-                    pass.set_pipeline(&self.clear_pipeline);
+                    pass.set_pipeline(self.clear_pipeline.as_ref().expect("конвейеры теней источников"));
                 }
                 pass.draw(0..3, 0..1);
                 if !op.terrain.is_empty() {
-                    pass.set_pipeline(&self.terrain_pipeline);
+                    pass.set_pipeline(self.terrain_pipeline.as_ref().expect("конвейеры теней источников"));
                     pass.set_bind_group(0, &self.face_binds[op.layer], &[]);
                     pass.set_vertex_buffer(0, terrain.0.slice(..));
                     pass.set_index_buffer(terrain.1.slice(..), wgpu::IndexFormat::Uint32);

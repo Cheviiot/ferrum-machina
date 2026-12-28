@@ -37,13 +37,27 @@ pub struct Replies {
 }
 
 impl Replies {
+    /// Общий разобранный набор реплик на процесс: окно снаряжения строится для меню и каждой карты
+    /// (`Hud::new`), а разбор `DialogsGlobal.xml` с 1332 репликами на телефоне занимает ~0.1 с.
+    pub fn shared(game: &Game) -> std::sync::Arc<Replies> {
+        use std::sync::{Arc, Mutex, OnceLock};
+        static CACHE: OnceLock<Mutex<std::collections::HashMap<std::path::PathBuf, Arc<Replies>>>> = OnceLock::new();
+        let key = game.root.canonicalize().unwrap_or_else(|_| game.root.clone());
+        let get = || CACHE.get_or_init(|| Mutex::new(std::collections::HashMap::new())).lock().unwrap_or_else(|e| e.into_inner()).get(&key).cloned();
+        if let Some(hit) = get() {
+            return hit;
+        }
+        let loaded = Arc::new(Self::load(game));
+        CACHE.get_or_init(|| Mutex::new(std::collections::HashMap::new())).lock().unwrap_or_else(|e| e.into_inner()).entry(key).or_insert(loaded).clone()
+    }
+
     /// `RepliesManager::Init`: общий файл и файл динамических реплик; при повторе имени остаётся
     /// первая реплика.
     pub fn load(game: &Game) -> Replies {
         let mut r = Replies::default();
         for (key, default) in [("pathToDialogs", "data\\if\\diz\\DialogsGlobal.xml"), ("pathToDynamicDialogs", "data\\if\\diz\\DynamicDialogsGlobal.xml")] {
             let path = game.config_str(key).unwrap_or(default).replace('\\', "/");
-            match xml::load(&game.root.join(&path)) {
+            match xml::load_shared(&game.root.join(&path)) {
                 Ok(doc) => r.add(&doc),
                 // Файла нет — не беда (`LoadFromXml` отвечает «успех»).
                 Err(e) => println!("реплики: {path}: {e:#}"),

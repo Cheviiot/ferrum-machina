@@ -578,6 +578,27 @@ fn inside(r: &Rect, x: f32, y: f32) -> bool {
 }
 
 impl Menu {
+    /// Текстуры, которые реально нужны для первого кадра меню (спрайты открытого окна, шрифты, курсор):
+    /// остальные окна (настройки, сохранения и прочие) подгружаются фоном при первом показе — их сотни,
+    /// а на первом экране заняты единицы.
+    pub fn screen_texture_paths(&self) -> Vec<PathBuf> {
+        let mut seen = std::collections::HashSet::new();
+        let mut out = Vec::new();
+        for s in self.sprites() {
+            if let Some(p) = s.texture {
+                if seen.insert(p.clone()) {
+                    out.push(p);
+                }
+            }
+        }
+        if let Some((p, ..)) = self.ui.cursor.as_ref() {
+            if seen.insert(p.clone()) {
+                out.push(p.clone());
+            }
+        }
+        out
+    }
+
     pub fn texture_paths<'a>(&'a self, game: &'a Game) -> impl Iterator<Item = PathBuf> + 'a {
         self.ui.texture_paths(game)
             .chain(self.slider_tex.iter().flatten().cloned())

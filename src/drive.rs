@@ -780,6 +780,12 @@ impl Unit {
     }
 
     fn new(game: &Game, renderer: &mut Renderer, physics: &mut physics::Physics, spec: &vehicle::VehicleSpec, pos: Vec3, rot: Quat, belong: i32) -> Self {
+        // Модели частей и колёс читаем и собираем параллельно: у пересобранной машины (пересадка в главном меню,
+        // гараж) их ещё нет в кэше, а по одному на Android это ~0,1–0,15 с.
+        let mut preload: Vec<String> = spec.parts.iter().map(|p| p.model.clone()).chain(spec.wheels.iter().map(|w| w.model.clone())).collect();
+        preload.sort_unstable();
+        preload.dedup();
+        renderer.prefetch_models(game, &preload);
         let car = physics.add_car(spec, pos, rot);
         physics.set_belong(&car, belong);
         let half_of = |i: usize| spec.hull.iter().find(|h| h.0 == i).map_or(Vec3::splat(0.3), |h| h.2);
@@ -2989,8 +2995,9 @@ impl Drive {
         // Части и колёса машины игрока (GAM, текстуры, материалы) готовим в потоке, пока строится столкновение мира:
         // к `Unit::new` они уже в кэше подвижных (на Android это ~0,1 с).
         let player_models: Vec<String> = spec.parts.iter().map(|p| p.model.clone()).chain(spec.wheels.iter().map(|w| w.model.clone())).collect();
+        let menu_world = level.name.eq_ignore_ascii_case(&crate::main_menu_level(game));
         let solids = std::thread::scope(|scope| {
-            let h = scope.spawn(|| physics.add_statics(game, level));
+            let h = scope.spawn(|| if menu_world { physics.add_statics_menu(game, level) } else { physics.add_statics(game, level) });
             renderer.prefetch_dynamic(game, player_models.iter().map(String::as_str));
             h.join().unwrap_or_else(|_| std::panic::resume_unwind(Box::new("поток столкновений")))
         });

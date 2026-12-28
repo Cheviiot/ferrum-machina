@@ -119,67 +119,80 @@ impl Game {
     }
 
     pub fn open(root: PathBuf) -> Result<Self> {
-        let mut models = HashMap::new();
-        let mut looks = HashMap::new();
-        let registry = xml::load_shared(&root.join("data/models/animmodels.xml"))?;
-        for m in registry.children_named("model") {
-            if let (Some(id), Some(file)) = (m.attr("id"), m.attr("file")) {
-                // Повтор id: движок берёт первую запись.
-                let id = id.to_ascii_lowercase();
-                if models.contains_key(&id) {
-                    continue;
+        // Тяжёлые разборы (реестр моделей `animmodels.xml` и десятки файлов прототипов) идут параллельно;
+        // таблицы текстур, отношения, сложность и конфиг — на главном потоке, пока они читаются.
+        let anim_path = root.join("data/models/animmodels.xml");
+        let objects_path = root.join("data/gamedata/gameobjects/gameobjects.xml");
+        let objects_dir = root.join("data/gamedata/gameobjects");
+        let ((models, looks), (prototypes, order), textures, relations, difficulty, death, article_period, config) = std::thread::scope(|scope| {
+            let h_registry = scope.spawn(|| -> Result<(HashMap<String, String>, HashMap<String, Vec<(usize, i32, i32)>>)> {
+                let mut models = HashMap::new();
+                let mut looks = HashMap::new();
+                let registry = xml::load_shared(&anim_path)?;
+                for m in registry.children_named("model") {
+                    if let (Some(id), Some(file)) = (m.attr("id"), m.attr("file")) {
+                        // Повтор id: движок берёт первую запись.
+                        let id = id.to_ascii_lowercase();
+                        if models.contains_key(&id) {
+                            continue;
+                        }
+                        models.insert(id.clone(), file.to_string());
+                        let num = |a: &xml::Element, k: &str| a.attr(k).and_then(|v| v.trim().parse::<i32>().ok()).unwrap_or(-1);
+                        let acts: Vec<(usize, i32, i32)> = m
+                            .children_named("action")
+                            .filter_map(|a| Some((crate::anim::ACTIONS.iter().position(|&n| Some(n) == a.attr("name"))?, num(a, "skin"), num(a, "cfg"))))
+                            .filter(|&(_, s, c)| s >= 0 || c >= 0)
+                            .collect();
+                        if !acts.is_empty() {
+                            looks.insert(id, acts);
+                        }
+                    }
                 }
-                models.insert(id.clone(), file.to_string());
-                let num = |a: &xml::Element, k: &str| a.attr(k).and_then(|v| v.trim().parse::<i32>().ok()).unwrap_or(-1);
-                let acts: Vec<(usize, i32, i32)> = m
-                    .children_named("action")
-                    .filter_map(|a| Some((crate::anim::ACTIONS.iter().position(|&n| Some(n) == a.attr("name"))?, num(a, "skin"), num(a, "cfg"))))
-                    .filter(|&(_, s, c)| s >= 0 || c >= 0)
-                    .collect();
-                if !acts.is_empty() {
-                    looks.insert(id, acts);
+                Ok((models, looks))
+            });
+            let h_objects = scope.spawn(|| -> (HashMap<String, xml::Element>, Vec<String>) {
+                // Прототипы — только из файлов, до которых `gameobjects.xml` доходит по `<Folder File>`
+                // (`PrototypeManager::_LoadFromFolder`): лишние xml в папке (остатки снятого мода — `masteryguns.xml`
+                // Upgrade 2.0 без своих моделей) оригинал не видит. Иначе генератор банд брал такие орудия, а машина
+                // собиралась без них. Без `gameobjects.xml` — все xml папки.
+                let mut prototypes = HashMap::new();
+                let mut files = Vec::new();
+                gameobject_files(&objects_path, &mut files);
+                if files.is_empty() {
+                    if let Ok(dir) = std::fs::read_dir(&objects_dir) {
+                        files = dir.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("xml"))).collect();
+                    }
+                }
+                for path in &files {
+                    match xml::load(path) {
+                        Ok(doc) => collect_prototypes(&doc, &mut prototypes),
+                        Err(e) => eprintln!("{}: {e:#}", path.display()),
+                    }
+                }
+                let mut order = Vec::new();
+                prototype_order(&objects_path, &mut order);
+                (prototypes, order)
+            });
+            let mut textures = HashMap::new();
+            if let Ok(doc) = xml::load_shared(&root.join("data/models/modeltextures.xml")) {
+                for f in doc.children_named("file") {
+                    if let (Some(name), Some(path)) = (f.attr("name"), f.attr("path")) {
+                        textures.insert(name.to_ascii_lowercase(), path.to_string());
+                    }
                 }
             }
-        }
-
-        // Прототипы — только из файлов, до которых `gameobjects.xml` доходит по `<Folder File>`
-        // (`PrototypeManager::_LoadFromFolder`): лишние xml в папке (остатки снятого мода — `masteryguns.xml`
-        // Upgrade 2.0 без своих моделей) оригинал не видит. Иначе генератор банд брал такие орудия, а машина
-        // собиралась без них. Без `gameobjects.xml` — все xml папки.
-        let mut prototypes = HashMap::new();
-        let mut files = Vec::new();
-        gameobject_files(&root.join("data/gamedata/gameobjects/gameobjects.xml"), &mut files);
-        if files.is_empty() {
-            if let Ok(dir) = std::fs::read_dir(root.join("data/gamedata/gameobjects")) {
-                files = dir.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("xml"))).collect();
-            }
-        }
-        for path in &files {
-            match xml::load(path) {
-                Ok(doc) => collect_prototypes(&doc, &mut prototypes),
-                Err(e) => eprintln!("{}: {e:#}", path.display()),
-            }
-        }
-        let mut order = Vec::new();
-        prototype_order(&root.join("data/gamedata/gameobjects/gameobjects.xml"), &mut order);
-        // Общие текстуры лежат не рядом с моделью, а по адресу из этого списка; повтор имени
-        // перекрывает предыдущую запись.
-        let mut textures = HashMap::new();
-        if let Ok(doc) = xml::load_shared(&root.join("data/models/modeltextures.xml")) {
-            for f in doc.children_named("file") {
-                if let (Some(name), Some(path)) = (f.attr("name"), f.attr("path")) {
-                    textures.insert(name.to_ascii_lowercase(), path.to_string());
-                }
-            }
-        }
-        let relations = Relations::load(&root.join("data/gamedata/relationship.xml"));
-        let difficulty = Difficulty::load(&root.join("data/gamedata/globalproperties.xml"));
-        let death = DeathProps::load(&root.join("data/gamedata/globalproperties.xml"));
-        let article_period = xml::load_shared(&root.join("data/gamedata/globalproperties.xml"))
-            .ok()
-            .and_then(|d| d.child("Articles").and_then(|a| a.attr("DefaultRegenerationTime")).and_then(|v| v.trim().parse().ok()))
-            .unwrap_or(100.0);
-        let config = read_config(&root);
+            let relations = Relations::load(&root.join("data/gamedata/relationship.xml"));
+            let difficulty = Difficulty::load(&root.join("data/gamedata/globalproperties.xml"));
+            let death = DeathProps::load(&root.join("data/gamedata/globalproperties.xml"));
+            let article_period = xml::load_shared(&root.join("data/gamedata/globalproperties.xml"))
+                .ok()
+                .and_then(|d| d.child("Articles").and_then(|a| a.attr("DefaultRegenerationTime")).and_then(|v| v.trim().parse().ok()))
+                .unwrap_or(100.0);
+            let config = read_config(&root);
+            let (models, looks) = h_registry.join().unwrap_or_else(|_| std::panic::resume_unwind(Box::new("поток реестра моделей")))?;
+            let (prototypes, order) = h_objects.join().unwrap_or_else(|_| std::panic::resume_unwind(Box::new("поток прототипов")));
+            Ok::<_, anyhow::Error>(((models, looks), (prototypes, order), textures, relations, difficulty, death, article_period, config))
+        })?;
         // Раскладка интерфейса — оригинала или HD CR (#96).
         crate::ui::layout::choose(&config);
         let mut order_ids: HashMap<String, usize> = order.iter().enumerate().map(|(i, n)| (n.clone(), i)).collect();
@@ -657,7 +670,7 @@ impl Difficulty {
 /// Порядок прототипов: элементы `<Prototypes>` по порядку, `<Folder>` с `File` — файл рядом, без
 /// него — его дети; повтор имени не регистрируется (оригинал на нём падает).
 fn prototype_order(path: &Path, out: &mut Vec<String>) {
-    let Ok(doc) = xml::load(path) else { return };
+    let Ok(doc) = xml::load_shared(path) else { return };
     let dir = path.parent().unwrap_or(Path::new("."));
     fn walk(el: &xml::Element, dir: &Path, out: &mut Vec<String>) {
         for child in &el.children {
@@ -675,7 +688,7 @@ fn prototype_order(path: &Path, out: &mut Vec<String>) {
             }
         }
     }
-    let root = if doc.name.eq_ignore_ascii_case("Prototypes") { Some(&doc) } else { doc.child("Prototypes") };
+    let root = if doc.name.eq_ignore_ascii_case("Prototypes") { Some(doc.as_ref()) } else { doc.child("Prototypes") };
     if let Some(root) = root {
         walk(root, dir, out);
     }
@@ -684,7 +697,7 @@ fn prototype_order(path: &Path, out: &mut Vec<String>) {
 /// Файлы прототипов по порядку обхода (`_LoadGameObjectsFolderFromXML`): сам файл, потом его `<Folder File>`
 /// (путь — от папки файла), вложенные `<Folder>` без файла — внутри того же файла.
 fn gameobject_files(path: &Path, out: &mut Vec<std::path::PathBuf>) {
-    let Ok(doc) = xml::load(path) else { return };
+    let Ok(doc) = xml::load_shared(path) else { return };
     if out.iter().any(|p| p.as_os_str().eq_ignore_ascii_case(path.as_os_str())) {
         return;
     }
@@ -698,7 +711,7 @@ fn gameobject_files(path: &Path, out: &mut Vec<std::path::PathBuf>) {
             }
         }
     }
-    let root = if doc.name.eq_ignore_ascii_case("Prototypes") { Some(&doc) } else { doc.child("Prototypes") };
+    let root = if doc.name.eq_ignore_ascii_case("Prototypes") { Some(doc.as_ref()) } else { doc.child("Prototypes") };
     if let Some(root) = root {
         walk(root, dir, out);
     }

@@ -264,7 +264,9 @@ impl UiPass {
         if todo.is_empty() {
             return;
         }
-        let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).clamp(1, 8).min(todo.len());
+        // Мелкие наборы (первый экран меню — единицы картинок) грузим прямо в этом потоке: плодить потоки
+        // ради восьми текстур дороже самих загрузок, а параллельная сборка рендера уже занимает ядра.
+        let threads = if todo.len() <= 8 { 1 } else { std::thread::available_parallelism().map_or(1, |n| n.get()).clamp(1, 8).min(todo.len()) };
         if threads <= 1 {
             for path in todo {
                 let loaded = self.load_texture(device, queue, &path, true);
