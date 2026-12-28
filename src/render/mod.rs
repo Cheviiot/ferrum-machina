@@ -1510,6 +1510,262 @@ enum ModelShader {
     Foliage,
 }
 
+/// Убрать из WGSL объявления, недостижимые из точек входа (`@vertex`/`@fragment`/`@compute`).
+/// Общий `GLOBALS` подключается к каждому шейдеру и содержит функции/типы всех проходов; Naga разбирает весь
+/// текст модуля, поэтому «лишние» 80–100 КБ на модуль стоили на Android сотни миллисекунд в первом `Renderer::new`.
+/// Зависимости считаются по именам: функции, структуры, константы, псевдонимы и глобальные переменные.
+fn prune_wgsl(wgsl: &str) -> String {
+    use std::collections::HashSet;
+    struct Decl<'a> {
+        text: &'a str,
+        name: Option<&'a str>,
+        entry: bool,
+        directive: bool,
+        idents: HashSet<&'a str>,
+    }
+    fn ident_start(c: u8) -> bool {
+        c.is_ascii_alphabetic() || c == b'_'
+    }
+    fn ident_char(c: u8) -> bool {
+        c.is_ascii_alphanumeric() || c == b'_'
+    }
+    // Пропустить пробелы и комментарии.
+    fn skip_trivia(b: &[u8], i: &mut usize) {
+        loop {
+            while *i < b.len() && b[*i].is_ascii_whitespace() {
+                *i += 1;
+            }
+            if *i + 1 < b.len() && b[*i] == b'/' && b[*i + 1] == b'/' {
+                *i += 2;
+                while *i < b.len() && b[*i] != b'\n' {
+                    *i += 1;
+                }
+            } else if *i + 1 < b.len() && b[*i] == b'/' && b[*i + 1] == b'*' {
+                *i += 2;
+                let mut depth = 1;
+                while *i + 1 < b.len() && depth > 0 {
+                    if b[*i] == b'/' && b[*i + 1] == b'*' {
+                        depth += 1;
+                        *i += 2;
+                    } else if b[*i] == b'*' && b[*i + 1] == b'/' {
+                        depth -= 1;
+                        *i += 2;
+                    } else {
+                        *i += 1;
+                    }
+                }
+            } else {
+                break;
+            }
+        }
+    }
+    fn skip_group(b: &[u8], i: &mut usize, open: u8, close: u8) {
+        if *i >= b.len() || b[*i] != open {
+            return;
+        }
+        let mut depth = 0i32;
+        while *i < b.len() {
+            if b[*i] == open {
+                depth += 1;
+            } else if b[*i] == close {
+                depth -= 1;
+                if depth == 0 {
+                    *i += 1;
+                    return;
+                }
+            }
+            *i += 1;
+        }
+    }
+    fn read_ident<'a>(s: &'a str, i: &mut usize) -> Option<&'a str> {
+        let b = s.as_bytes();
+        if *i >= b.len() || !ident_start(b[*i]) {
+            return None;
+        }
+        let start = *i;
+        while *i < b.len() && ident_char(b[*i]) {
+            *i += 1;
+        }
+        Some(&s[start..*i])
+    }
+    fn decl_info(item: &str) -> (Option<&str>, bool, bool) {
+        let b = item.as_bytes();
+        let mut i = 0;
+        let mut entry = false;
+        loop {
+            skip_trivia(b, &mut i);
+            if i < b.len() && b[i] == b'@' {
+                i += 1;
+                let start = i;
+                let attr = read_ident(item, &mut i).unwrap_or("");
+                if matches!(attr, "vertex" | "fragment" | "compute") {
+                    entry = true;
+                }
+                let _ = start;
+                skip_trivia(b, &mut i);
+                if i < b.len() && b[i] == b'(' {
+                    skip_group(b, &mut i, b'(', b')');
+                }
+            } else {
+                break;
+            }
+        }
+        skip_trivia(b, &mut i);
+        let kw = read_ident(item, &mut i);
+        match kw {
+            Some("enable" | "requires" | "diagnostic") => (None, false, true),
+            Some("fn" | "struct" | "const" | "alias" | "override") => {
+                skip_trivia(b, &mut i);
+                (read_ident(item, &mut i), entry, false)
+            }
+            Some("var") => {
+                skip_trivia(b, &mut i);
+                if i < b.len() && b[i] == b'<' {
+                    // У `var<storage, read>` вложенных угловых скобок нет; но на всякий случай считаем глубину.
+                    let mut depth = 0i32;
+                    while i < b.len() {
+                        if b[i] == b'<' {
+                            depth += 1;
+                        } else if b[i] == b'>' {
+                            depth -= 1;
+                            if depth == 0 {
+                                i += 1;
+                                break;
+                            }
+                        }
+                        i += 1;
+                    }
+                }
+                skip_trivia(b, &mut i);
+                (read_ident(item, &mut i), entry, false)
+            }
+            _ => (None, entry, false),
+        }
+    }
+    let b = wgsl.as_bytes();
+    let mut items: Vec<Decl<'_>> = Vec::new();
+    let mut i = 0;
+    while i < b.len() {
+        skip_trivia(b, &mut i);
+        if i >= b.len() {
+            break;
+        }
+        let start = i;
+        let mut depth = 0i32;
+        let mut had_brace = false;
+        while i < b.len() {
+            if i + 1 < b.len() && b[i] == b'/' && b[i + 1] == b'/' {
+                i += 2;
+                while i < b.len() && b[i] != b'\n' {
+                    i += 1;
+                }
+                continue;
+            }
+            if i + 1 < b.len() && b[i] == b'/' && b[i + 1] == b'*' {
+                let mut d = 1;
+                i += 2;
+                while i + 1 < b.len() && d > 0 {
+                    if b[i] == b'/' && b[i + 1] == b'*' {
+                        d += 1;
+                        i += 2;
+                    } else if b[i] == b'*' && b[i + 1] == b'/' {
+                        d -= 1;
+                        i += 2;
+                    } else {
+                        i += 1;
+                    }
+                }
+                continue;
+            }
+            match b[i] {
+                b'{' => {
+                    depth += 1;
+                    had_brace = true;
+                    i += 1;
+                }
+                b'}' => {
+                    depth -= 1;
+                    i += 1;
+                    if depth <= 0 && had_brace {
+                        while i < b.len() && b[i] == b';' {
+                            i += 1;
+                        }
+                        break;
+                    }
+                }
+                b';' if depth <= 0 => {
+                    i += 1;
+                    break;
+                }
+                _ => i += 1,
+            }
+        }
+        let text = &wgsl[start..i];
+        let (name, entry, directive) = decl_info(text);
+        let mut idents = HashSet::new();
+        let tb = text.as_bytes();
+        let mut k = 0;
+        while k < tb.len() {
+            if ident_start(tb[k]) {
+                let s0 = k;
+                while k < tb.len() && ident_char(tb[k]) {
+                    k += 1;
+                }
+                idents.insert(&text[s0..k]);
+            } else {
+                k += 1;
+            }
+        }
+        items.push(Decl { text, name, entry, directive, idents });
+    }
+    if !items.iter().any(|d| d.entry) {
+        return wgsl.to_string();
+    }
+    let mut keep = vec![false; items.len()];
+    let mut refs: HashSet<&str> = HashSet::new();
+    for (n, d) in items.iter().enumerate() {
+        if d.entry {
+            keep[n] = true;
+            refs.extend(d.idents.iter().copied());
+        }
+    }
+    loop {
+        let mut changed = false;
+        for (n, d) in items.iter().enumerate() {
+            if keep[n] || d.directive {
+                continue;
+            }
+            if let Some(name) = d.name {
+                if refs.contains(name) {
+                    keep[n] = true;
+                    refs.extend(d.idents.iter().copied());
+                    changed = true;
+                }
+            } else {
+                // Неизвестное объявление (директива/не распознали) — оставляем, чтобы не сломать модуль.
+                keep[n] = true;
+                refs.extend(d.idents.iter().copied());
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    let mut out = String::with_capacity(wgsl.len() / 2);
+    for (n, d) in items.iter().enumerate() {
+        if keep[n] || d.directive {
+            out.push_str(d.text);
+            out.push('\n');
+        }
+    }
+    if out.is_empty() {
+        wgsl.to_string()
+    } else {
+        out
+    }
+}
+
 /// Кэш скомпилированных модулей шейдеров на устройство: один и тот же WGSL (с общим префиксом `GLOBALS`)
 /// создают многие конвейеры и заново при каждой загрузке карты (`Renderer::new`), а разбор и проверка Naga —
 /// дорогая часть запуска (на Android особенно). Модуль — дешёвая копия указателя wgpu.
@@ -1526,8 +1782,11 @@ pub(crate) fn cached_shader_module(device: &wgpu::Device, wgsl: String) -> wgpu:
             return m.clone();
         }
     }
+    // В общий `GLOBALS` (~118 КБ) входят функции и типы всех проходов; он подключается к каждому шейдеру, и Naga
+    // разбирает весь текст модуля. Убираем объявления, недостижимые из точек входа этого шейдера (по ссылкам имён).
+    let pruned = prune_wgsl(&wgsl);
     // Создание модуля (разбор WGSL в Naga) — вне блокировки: параллельные потоки компилируют разные шейдеры разом.
-    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: None, source: wgpu::ShaderSource::Wgsl(wgsl.clone().into()) });
+    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: None, source: wgpu::ShaderSource::Wgsl(pruned.into()) });
     let mut guard = CACHE.lock().unwrap_or_else(|e| e.into_inner());
     if let Some((d, map)) = guard.as_mut() {
         if d == device {
