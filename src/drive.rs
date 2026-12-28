@@ -2986,7 +2986,14 @@ impl Drive {
         let mut physics = physics::Physics::new(&level.terrain);
         physics.set_gravity(game.gravity());
         physics.impact_min_speed = 1.0_f32.min(game.config_f32("ai_min_hit_velocity", 40.0) / 3.6);
-        let solids = physics.add_statics(game, level);
+        // Части и колёса машины игрока (GAM, текстуры, материалы) готовим в потоке, пока строится столкновение мира:
+        // к `Unit::new` они уже в кэше подвижных (на Android это ~0,1 с).
+        let player_models: Vec<String> = spec.parts.iter().map(|p| p.model.clone()).chain(spec.wheels.iter().map(|w| w.model.clone())).collect();
+        let solids = std::thread::scope(|scope| {
+            let h = scope.spawn(|| physics.add_statics(game, level));
+            renderer.prefetch_dynamic(game, player_models.iter().map(String::as_str));
+            h.join().unwrap_or_else(|_| std::panic::resume_unwind(Box::new("поток столкновений")))
+        });
         // Ломаемые объекты, севшие на землю при постановке, — модель туда же.
         let grounded_places: Vec<(usize, Mat4)> = physics
             .grounded_breakable_places()

@@ -3599,6 +3599,14 @@ impl Renderer {
         }
     }
 
+    /// Заранее прочитать и загрузить материалы/текстуры моделей в кэш подвижных (без выдачи узла) — чтобы
+    /// `add_dynamic` для частей машины потом не читал их с диска и не собирал материалы в кадре загрузки.
+    pub(crate) fn prefetch_dynamic<'a>(&mut self, game: &Game, models: impl IntoIterator<Item = &'a str>) {
+        for model in models {
+            let _ = self.cached(game, &(model.to_ascii_lowercase(), 0, 0));
+        }
+    }
+
     /// `ModelEffectList::adjustModelEffects` подвижной: эффекты рождаются на точках модели (`GetBoneMatrix(lp)`).
     fn adjust_effects(&mut self, game: &Game, handle: usize, mut new: Vec<crate::effects::LpEffect>) {
         let gam = self.dynamic_gam(handle);

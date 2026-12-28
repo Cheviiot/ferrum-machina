@@ -100,6 +100,16 @@ struct Params {
     forward: [f32; 4],
 }
 
+/// Конвейеры и привязки SSR: создаются только при первом включении опции «Отражения: SSR/Dynamic».
+/// По умолчанию отражения кубические, и шейдеры SSR (два модуля и две сборки) не нужны при загрузке.
+struct SsrPipelines {
+    down_pipeline: wgpu::ComputePipeline,
+    down_layout: wgpu::BindGroupLayout,
+    pipeline: wgpu::RenderPipeline,
+    layout: wgpu::BindGroupLayout,
+    params: wgpu::Buffer,
+}
+
 pub struct SsrPass {
     /// История для группы 0 кадра (`globals.wgsl`, binding 5) — со всеми уровнями пирамиды.
     pub history: wgpu::TextureView,
@@ -107,14 +117,11 @@ pub struct SsrPass {
     levels: Vec<wgpu::TextureView>,
     /// Группы прохода пирамиды: `down_binds[i]` читает `levels[i]` и пишет `levels[i + 1]`.
     down_binds: Vec<wgpu::BindGroup>,
-    down_pipeline: wgpu::ComputePipeline,
-    down_layout: wgpu::BindGroupLayout,
+    samples: u32,
+    pipelines: Option<SsrPipelines>,
     size: (u32, u32),
     /// В истории есть кадр того же размера: без него лучи не идут.
     pub valid: bool,
-    pipeline: wgpu::RenderPipeline,
-    layout: wgpu::BindGroupLayout,
-    params: wgpu::Buffer,
     /// Группа прохода истории и виды кадра и глубины, по которым она собрана.
     bind: Option<(wgpu::TextureView, wgpu::TextureView, wgpu::BindGroup)>,
 }
@@ -156,7 +163,13 @@ fn down_binds(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, levels: &[w
 
 impl SsrPass {
     /// `samples` — выборок у глубины сцены (опция «Сглаживание»): с MSAA она читается многовыборочной, без — простой.
+    /// Тяжёлые конвейеры создаются лениво в `ensure` при первом включении SSR.
     pub fn new(device: &wgpu::Device, samples: u32) -> Self {
+        let (history, levels) = history_texture(device, (1, 1));
+        SsrPass { history, levels, down_binds: Vec::new(), samples, pipelines: None, size: (1, 1), valid: false, bind: None }
+    }
+
+    fn create_pipelines(device: &wgpu::Device, samples: u32) -> SsrPipelines {
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("ssr"),
             entries: &[
@@ -248,20 +261,22 @@ impl SsrPass {
             compilation_options: Default::default(),
             cache: None,
         });
-        let (history, levels) = history_texture(device, (1, 1));
-        SsrPass { history, levels, down_binds: Vec::new(), down_pipeline, down_layout, size: (1, 1), valid: false, pipeline, layout, params, bind: None }
+        SsrPipelines { down_pipeline, down_layout, pipeline, layout, params }
     }
 
     /// История для кадра размером `frame` (в половину его) или 1×1 (`None` — без SSR). `true` — текстура новая: группу 0
     /// кадра пересобрать.
     pub fn ensure(&mut self, device: &wgpu::Device, frame: Option<(u32, u32)>) -> bool {
+        if frame.is_some() && self.pipelines.is_none() {
+            self.pipelines = Some(Self::create_pipelines(device, self.samples));
+        }
         let size = frame.map_or((1, 1), |(w, h)| ((w / 2).max(1), (h / 2).max(1)));
         if size == self.size {
             return false;
         }
         self.size = size;
         (self.history, self.levels) = history_texture(device, size);
-        self.down_binds = down_binds(device, &self.down_layout, &self.levels);
+        self.down_binds = self.pipelines.as_ref().map_or_else(Vec::new, |p| down_binds(device, &p.down_layout, &self.levels));
         self.valid = false;
         true
     }
@@ -279,17 +294,18 @@ impl SsrPass {
         camera: glam::Vec3,
         forward: glam::Vec3,
     ) {
+        let Some(p) = self.pipelines.as_ref() else { return; };
         let params = Params { inv_view_proj: inv_view_proj.to_cols_array_2d(), camera: camera.extend(1.0).into(), forward: forward.extend(0.0).into() };
-        queue.write_buffer(&self.params, 0, bytemuck::bytes_of(&params));
+        queue.write_buffer(&p.params, 0, bytemuck::bytes_of(&params));
         // Группа — по видам кадра и глубины (№197): они меняются только со сменой размера или MSAA.
         if self.bind.as_ref().is_none_or(|(s, d, _)| s != scene || d != depth) {
             let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("ssr"),
-                layout: &self.layout,
+                layout: &p.layout,
                 entries: &[
                     wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(scene) },
                     wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(depth) },
-                    wgpu::BindGroupEntry { binding: 2, resource: self.params.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 2, resource: p.params.as_entire_binding() },
                 ],
             });
             self.bind = Some((scene.clone(), depth.clone(), bind));
@@ -306,14 +322,14 @@ impl SsrPass {
             timestamp_writes: None,
             occlusion_query_set: None,
         });
-        pass.set_pipeline(&self.pipeline);
+        pass.set_pipeline(&p.pipeline);
         pass.set_bind_group(0, bind, &[]);
         pass.draw(0..3, 0..1);
         drop(pass);
         // Уровни пирамиды — одним вычислительным проходом: wgpu ставит барьер между dispatch (уровень пишется, потом
         // читается следующим).
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("ssr pyramid"), timestamp_writes: None });
-        pass.set_pipeline(&self.down_pipeline);
+        pass.set_pipeline(&p.down_pipeline);
         for (level, bind) in self.down_binds.iter().enumerate() {
             let (w, h) = ((self.size.0 >> (level + 1)).max(1), (self.size.1 >> (level + 1)).max(1));
             pass.set_bind_group(0, bind, &[]);
