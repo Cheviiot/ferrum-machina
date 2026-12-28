@@ -98,7 +98,10 @@ gradle -p android assembleDebug
     требует `TEXTURE_COMPRESSION_BC` (раньше `request_device` падал на телефоне — «не запускается» на Poco X8 Pro
     Max); если адаптер BC не умеет, DXT1/3/5 распаковываются на CPU (`dds::Texture::decode_rgba_mips` → RGBA8, все
     мипы), на эмуляторе/десктопе BC используется как раньше. Проверка: тест `decode_rgba_mips_covers_every_level`,
-    снимок `r1m1` с `EXM_NO_BC=1` против обычного (средняя разница 0,11 из 255).
+    снимок `r1m1` с `EXM_NO_BC=1` против обычного (средняя разница 0,11 из 255). Разметка уровня для
+    `Queue::write_texture` — `upload_level_layout`: распакованная на CPU BC-текстура лежит как `Rgba8Unorm`
+    (блоки 1×1×4, а не 4×4 DDS), иначе wgpu паникует на `write_texture` (незапуск на Mali/Adreno); тест
+    `upload_layout_matches_texture_format_when_bc_decoded_on_cpu`. Проверено на реальном Poco X8 Pro Max.
   - Локальная сборка (на машине владельца): JDK 17, Android SDK platform 34 + build-tools 34.0.0, Gradle 8.9
     в `target/local/android-build-tools/{jdk,sdk,gradle-8.9}` (кэш Gradle — `GRADLE_USER_HOME=target/local/gradle-home`):
     `JAVA_HOME=target/local/android-build-tools/jdk ANDROID_HOME=target/local/android-build-tools/sdk

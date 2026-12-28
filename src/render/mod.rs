@@ -1257,18 +1257,9 @@ fn upload_texture(device: &wgpu::Device, queue: &wgpu::Queue, tex: &dds::Texture
         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
     });
-    let (block_w, block_h, block_bytes): (usize, usize, usize) = match tex.format {
-        dds::Format::Rgba8 => (1, 1, 4),
-        dds::Format::Bc1 => (4, 4, 8),
-        dds::Format::Bc2 | dds::Format::Bc3 => (4, 4, 16),
-    };
     for face in 0..faces {
         for level in 0..levels_per_face {
-            let mip_w = ((tex.width as usize) >> level).max(1);
-            let mip_h = ((tex.height as usize) >> level).max(1);
-            let (physical_w, physical_h) = if bc { (mip_w.div_ceil(block_w) * block_w, mip_h.div_ceil(block_h) * block_h) } else { (mip_w, mip_h) };
-            let bytes_per_row = ((physical_w / block_w) * block_bytes) as u32;
-            let rows = (physical_h / block_h) as u32;
+            let (physical_w, physical_h, bytes_per_row, rows) = upload_level_layout(tex.format, tex.width as usize, tex.height as usize, level as u32, bc);
             if let Some(data) = levels.get(face * levels_per_face + level) {
                 queue.write_texture(
                     wgpu::TexelCopyTextureInfo { texture: &texture, mip_level: level as u32, origin: wgpu::Origin3d { x: 0, y: 0, z: face as u32 }, aspect: wgpu::TextureAspect::All },
@@ -1281,6 +1272,27 @@ fn upload_texture(device: &wgpu::Device, queue: &wgpu::Queue, tex: &dds::Texture
     }
     let dimension = (faces == 6).then_some(wgpu::TextureViewDimension::Cube);
     texture.create_view(&wgpu::TextureViewDescriptor { dimension, ..Default::default() })
+}
+
+/// Разметка уровня текстуры для `Queue::write_texture`: (ширина, высота, байт в строке, строк).
+/// `bc` — уровень записан сжатым (DDS BC1/2/3 как есть); иначе текстура в видеопамяти `Rgba8Unorm`
+/// (и DDS-текстура RGBA8, и распакованные на CPU BC), и блоки у неё 1×1 пиксель.
+/// Ошибка в блоках здесь — неверные `bytes_per_row`/`rows_per_image`, wgpu паникует на `write_texture`
+/// (так ломался запуск на телефонах без сжатых текстур: Mali, Adreno).
+fn upload_level_layout(format: dds::Format, width: usize, height: usize, level: u32, bc: bool) -> (usize, usize, u32, u32) {
+    let (block_w, block_h, block_bytes) = if bc {
+        match format {
+            dds::Format::Rgba8 => (1, 1, 4),
+            dds::Format::Bc1 => (4, 4, 8),
+            dds::Format::Bc2 | dds::Format::Bc3 => (4, 4, 16),
+        }
+    } else {
+        (1, 1, 4)
+    };
+    let mip_w = (width >> level).max(1);
+    let mip_h = (height >> level).max(1);
+    let (physical_w, physical_h) = if bc { (mip_w.div_ceil(block_w) * block_w, mip_h.div_ceil(block_h) * block_h) } else { (mip_w, mip_h) };
+    (physical_w, physical_h, ((physical_w / block_w) * block_bytes) as u32, (physical_h / block_h) as u32)
 }
 
 /// Цель прохода сцены: `samples` выборок на точку (опция «Сглаживание»).
@@ -6802,5 +6814,32 @@ mod water_mesh_tests {
         let per_tile = |n: usize| n / (side * side - (0..side * side).filter(|i| i % 7 == 3).count());
         let (v, i) = (per_tile(vertices.len() * 4), per_tile(indices.len() * 4));
         assert!(full * v < 256 << 20 && full * i < 256 << 20, "вершины {} МБ, индексы {} МБ", full * v >> 20, full * i >> 20);
+    }
+}
+
+#[cfg(test)]
+mod upload_layout_tests {
+    use super::*;
+
+    #[test]
+    fn upload_layout_matches_texture_format_when_bc_decoded_on_cpu() {
+        // Телефон без BC: текстура BC1 лежит в видеопамяти как Rgba8Unorm — блоки 1×1 пиксель, как у формата
+        // текстуры, иначе `write_texture` падает проверкой (так не запускалось на Mali/Adreno).
+        let fmt = dds::Format::Bc1;
+        assert_eq!(upload_level_layout(fmt, 8, 8, 0, false), (8, 8, 32, 8));
+        assert_eq!(upload_level_layout(fmt, 8, 8, 1, false), (4, 4, 16, 4));
+        assert_eq!(upload_level_layout(fmt, 8, 8, 2, false), (2, 2, 8, 2));
+        assert_eq!(upload_level_layout(fmt, 8, 8, 3, false), (1, 1, 4, 1));
+        // Видеокарта с BC: блоки 4×4, размеры уровня округляются до блоков.
+        assert_eq!(upload_level_layout(fmt, 8, 8, 0, true), (8, 8, 16, 2));
+        assert_eq!(upload_level_layout(fmt, 5, 3, 0, true), (8, 4, 16, 1));
+        assert_eq!(upload_level_layout(dds::Format::Bc3, 4, 4, 0, true), (4, 4, 16, 1));
+        // Данные CPU-распаковки ровно покрывают разметку.
+        let tex = dds::Texture { width: 8, height: 8, format: fmt, faces: 1, mips: vec![vec![0; 32], vec![0; 8], vec![0; 8], vec![0; 8]] };
+        for (level, data) in tex.decode_rgba_mips().iter().enumerate() {
+            let (w, h, bpr, rows) = upload_level_layout(fmt, 8, 8, level as u32, false);
+            assert_eq!(data.len(), bpr as usize * (rows as usize - 1) + w * 4, "уровень {level}");
+            assert_eq!((w, h), ((8usize >> level).max(1), (8usize >> level).max(1)));
+        }
     }
 }

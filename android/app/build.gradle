@@ -49,6 +49,8 @@ android {
         }
         release {
             minifyEnabled false
+            // Тот же постоянный ключ, что у debug: APK из CI/локальной сборки и release обновляют друг друга.
+            signingConfig signingConfigs.debug
         }
     }
 
