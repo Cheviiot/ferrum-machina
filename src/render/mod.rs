@@ -2414,11 +2414,11 @@ impl Renderer {
         std::fs::write(file, text)
     }
     #[allow(clippy::too_many_arguments)]
-    pub fn new(device: wgpu::Device, queue: wgpu::Queue, format: wgpu::TextureFormat, (width, height): (u32, u32), game: &Game, level: &Level, fog: (f32, f32), graphics: crate::graphics::Graphics) -> Result<Self> {
-        Self::new_inner(device, queue, format, (width, height), game, level, fog, graphics, RendererCarry::default())
+    pub fn new(device: wgpu::Device, queue: wgpu::Queue, format: wgpu::TextureFormat, (width, height): (u32, u32), game: &Game, level: &Level, fog: (f32, f32), graphics: crate::graphics::Graphics, preload_ui: Vec<std::path::PathBuf>) -> Result<Self> {
+        Self::new_inner(device, queue, format, (width, height), game, level, fog, graphics, RendererCarry::default(), preload_ui)
     }
 
-    fn new_inner(device: wgpu::Device, queue: wgpu::Queue, format: wgpu::TextureFormat, (width, height): (u32, u32), game: &Game, level: &Level, fog: (f32, f32), graphics: crate::graphics::Graphics, carry: RendererCarry) -> Result<Self> {
+    fn new_inner(device: wgpu::Device, queue: wgpu::Queue, format: wgpu::TextureFormat, (width, height): (u32, u32), game: &Game, level: &Level, fog: (f32, f32), graphics: crate::graphics::Graphics, carry: RendererCarry, preload_ui: Vec<std::path::PathBuf>) -> Result<Self> {
         let RendererCarry { has_prev, logos: carried_logos, belong_logos: carried_belong, dynamic_cache, dynamic_parts, logo_materials, particle_pass: mut carried_particle, ui: mut carried_ui, ssr: mut carried_ssr, ao: mut carried_ao, froxel: mut carried_froxel, vclouds: mut carried_vclouds, god_rays: mut carried_godrays, contour: mut carried_contour, post_pass: mut carried_post, film: mut carried_film, grade: mut carried_grade, env_cube: mut carried_envcube, water_reflection: mut carried_planar, refraction: mut carried_refraction, shadow_pipes: mut carried_shadow, scene_pipes: mut carried_scene } = carry;
         let shadow_size = std::env::var("EXM_SUN_SHADOW_SIZE").ok().and_then(|s| s.parse::<u32>().ok())
             .filter(|&n| matches!(n, 512 | 1024 | 1536 | 2048)).unwrap_or(SHADOW_SIZE);
@@ -2688,9 +2688,18 @@ impl Renderer {
                 carried_post.take().unwrap_or_else(|| post::PostPass::new(&device, SCENE_FORMAT, width, height, game)),
                 carried_film.take().unwrap_or_else(|| film::FilmPass::new(&device, &queue, SCENE_FORMAT, &game.root, width, height)),
                 carried_grade.take().unwrap_or_else(|| grade::GradePass::new(&device, format, width, height)),
-                carried_ui.take().unwrap_or_else(|| ui::UiPass::new(&device, &queue, format)),
                 terrainshadow::TerrainShadow::new(&device, &queue, level),
             ));
+            // Интерфейс (и предзагрузка текстур меню, если пути переданы) — отдельной задачей: на Android 598
+            // текстур меню (~0,06 с) раньше грузились уже после сборки рендера, теперь идут параллельно с проходами.
+            let (dev, q, ui_job, ui_paths) = (&device, &queue, &mut carried_ui, &preload_ui);
+            let h_ui = scope.spawn(move || {
+                let mut ui = ui_job.take().unwrap_or_else(|| ui::UiPass::new(dev, q, format));
+                if !ui_paths.is_empty() {
+                    ui.preload_paths(dev, q, ui_paths);
+                }
+                ui
+            });
             let h_water = scope.spawn(|| {
                 let refraction = carried_refraction.take().unwrap_or_else(|| refraction::Refraction::new(&device, samples));
                 let planar = carried_planar.take().unwrap_or_else(|| planar::Planar::new(&device, format, &scene_layouts));
@@ -2777,7 +2786,8 @@ impl Renderer {
             let h_grass = scope.spawn(|| grass::load(game, &level.grass, &level.terrain, &level.roads));
             let (ssr, ao) = join_thread(h_ssr, "SSR и AO");
             let (froxel, vclouds, god_rays, contour) = join_thread(h_skyfx, "неба и эффектов");
-            let (light_pass, post_pass, film, grade, ui, terrain_shadow) = join_thread(h_light, "света и постэффектов");
+            let (light_pass, post_pass, film, grade, terrain_shadow) = join_thread(h_light, "света и постэффектов");
+            let ui = join_thread(h_ui, "интерфейса");
             let (water_reflection, water, refraction) = join_thread(h_water, "воды");
             let env_cube = join_thread(h_envcube, "envcube");
             let shadow = join_thread(h_shadow, "теней");
@@ -5190,7 +5200,7 @@ impl Renderer {
             shadow_pipes: self.shadow_pipes.take(),
             scene_pipes: self.scene_pipes.take(),
         };
-        let mut r = Renderer::new_inner(self.device.clone(), self.queue.clone(), self.format, self.size, game, level, fog, self.graphics, carry)?;
+        let mut r = Renderer::new_inner(self.device.clone(), self.queue.clone(), self.format, self.size, game, level, fog, self.graphics, carry, Vec::new())?;
         r.collect_effects = self.collect_effects;
         Ok(r)
     }

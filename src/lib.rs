@@ -764,7 +764,7 @@ fn shot(args: &Args, game: &Game, mut level: Level, path: &std::path::Path, mut 
     if let Some(g) = &args.gfx {
         settings.graphics.apply_str(g);
     }
-    let mut renderer = Renderer::new(device, queue, format, (width, height), game, &level, args.fog, settings.graphics)?;
+    let mut renderer = Renderer::new(device, queue, format, (width, height), game, &level, args.fog, settings.graphics, Vec::new())?;
     // Кадры прогона (`EXM_FRAMES`) читают файлы фоном, как окно; кадр снимка ждёт их (`loader::set_async(false)` ниже).
     render::loader::set_async(std::env::var_os("EXM_FRAMES").is_some());
     println!("ресурсы загружены за {:.2} с", started.elapsed().as_secs_f32());
@@ -2031,9 +2031,14 @@ impl App {
         let (game, level, args) = (&self.game, &self.level, &self.args);
         // Заставку создаём и показываем на главном потоке, а рендер мира собираем в соседнем потоке: создание
         // проходов/шейдеров и конвейеров (~1 с на эмуляторе) идёт одновременно с первым кадром заставки.
+        let preload_ui: Vec<std::path::PathBuf> = if main_menu {
+            self.menu.as_ref().map(|m| m.texture_paths(game).collect()).unwrap_or_default()
+        } else {
+            Vec::new()
+        };
         let (mut screen, renderer_res) = std::thread::scope(|scope| {
             let (dev, q, fmt, size) = (device.clone(), queue.clone(), config.format, (config.width, config.height));
-            let h = scope.spawn(move || Renderer::new(dev, q, fmt, size, game, level, args.fog, graphics));
+            let h = scope.spawn(move || Renderer::new(dev, q, fmt, size, game, level, args.fog, graphics, preload_ui));
             let mut screen = ui::splash::Splash::new(game, &level.name, LOAD_STAGES, main_menu).map(|s| ui::splash::Screen::new(s, &device, &queue, config.format));
             if let Some(s) = screen.as_mut() {
                 s.present(&surface);

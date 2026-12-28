@@ -13443,7 +13443,7 @@ mod intercept_tests {
         let desc = wgpu::DeviceDescriptor { required_features: wgpu::Features::TEXTURE_COMPRESSION_BC, ..Default::default() };
         let (device, queue) = pollster::block_on(adapter.request_device(&desc, None)).unwrap();
         let graphics = crate::settings::Settings::load(&game).graphics;
-        let mut renderer = Renderer::new(device, queue, wgpu::TextureFormat::Rgba8Unorm, (640, 480), &game, &level, (10.0, 500.0), graphics).unwrap();
+        let mut renderer = Renderer::new(device, queue, wgpu::TextureFormat::Rgba8Unorm, (640, 480), &game, &level, (10.0, 500.0), graphics, Vec::new()).unwrap();
         let mut drive = Drive::new(&game, &level, &mut renderer, None, &Outfit::default()).unwrap();
         for (mine, reverse) in [(false, false), (false, true), (true, false)] {
             let gun = drive.gun_names.len();
