@@ -92,7 +92,8 @@ gradle -p android assembleDebug
   - Проверено на эмуляторе Android 16: чистая установка `adb uninstall` + `install -r`, OBB удалён,
     распаковка 0 пропусков, HD-меню, «Новый профиль» → «Создать», «Новая игра» → `r1m1` (~7,6 с), HD-HUD,
     стик/кнопки/обзор камеры; APK 872 МБ (debug-подпись, `sha256 0bcfb534…`), сохранён как
-    `target/local/ferrum-machina-android-full.apk` (внутри репозитория, `target/` в `.gitignore`). В APK входят
+    `target/local/ferrum-machina-android-{release,full}.apk` (827,9 МБ, `sha256 4cf9827d…`, debug-ключ; внутри
+    репозитория, `target/` в `.gitignore`; копия — umbrel `/Home/Downloads/ferrum-machina-android-release.apk`). В APK входят
     лицензионные данные игры и ComRem — только для личного использования, не для публикации.
   - **Видеокарты без сжатых текстур BC (Adreno/Mali на реальных телефонах):** `render::create_device` больше не
     требует `TEXTURE_COMPRESSION_BC` (раньше `request_device` падал на телефоне — «не запускается» на Poco X8 Pro
