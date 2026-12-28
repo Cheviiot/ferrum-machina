@@ -441,8 +441,8 @@ impl ParticlePass {
         let results: Vec<(std::path::PathBuf, Option<wgpu::BindGroup>)> = if threads <= 1 {
             todo.iter()
                 .map(|p| {
-                    let bind = match dds::load(p) {
-                        Ok(t) => Some(Self::bind(device, &self.layout, &self.sampler, &super::upload_texture(device, queue, &t))),
+                    let bind = match super::cached_particle_texture(device, queue, p) {
+                        Ok(view) => Some(Self::bind(device, &self.layout, &self.sampler, &view)),
                         Err(e) => {
                             eprintln!("частицы: {}: {e:#}", p.display());
                             None
@@ -461,8 +461,8 @@ impl ParticlePass {
                         scope.spawn(move || {
                             part.iter()
                                 .map(|p| {
-                                    let bind = match dds::load(p) {
-                                        Ok(t) => Some(Self::bind(device, layout, sampler, &super::upload_texture(device, queue, &t))),
+                                    let bind = match super::cached_particle_texture(device, queue, p) {
+                                        Ok(view) => Some(Self::bind(device, layout, sampler, &view)),
                                         Err(e) => {
                                             eprintln!("частицы: {}: {e:#}", p.display());
                                             None
@@ -489,8 +489,8 @@ impl ParticlePass {
         if let Some(&index) = self.textures.get(path) {
             return index;
         }
-        let bind = match dds::load(path) {
-            Ok(t) => Some(Self::bind(device, &self.layout, &self.sampler, &super::upload_texture(device, queue, &t))),
+        let bind = match super::cached_particle_texture(device, queue, path) {
+            Ok(view) => Some(Self::bind(device, &self.layout, &self.sampler, &view)),
             Err(e) => {
                 eprintln!("частицы: {}: {e:#}", path.display());
                 None

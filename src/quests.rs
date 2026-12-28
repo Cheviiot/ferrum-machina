@@ -68,7 +68,7 @@ pub struct Quests {
 impl Quests {
     /// `QuestManager::LoadFromXmlFile`.
     pub fn load(path: &Path) -> Quests {
-        match xml::load(path) {
+        match xml::load_shared(path) {
             Ok(doc) => Quests::from_xml(&doc),
             Err(e) => {
                 println!("квесты: {}: {e:#}", path.display());

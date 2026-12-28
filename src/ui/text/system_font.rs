@@ -114,6 +114,40 @@ fn fontdb_candidates(face: &str, style: u32) -> Vec<Resolved> {
     out
 }
 
+/// Android: прямые файлы системных шрифтов без сканирования всего `/system/fonts` через fontdb (200+ файлов и
+/// разбор их таблиц на первом обращении занимали ~0,4 с на эмуляторе). Порядок — как у подстановок `alias_families`:
+/// Roboto (если есть), затем Droid Sans; кириллица проверяется до выбора.
+#[cfg(target_os = "android")]
+fn android_font_candidates(face: &str, style: u32) -> Vec<Resolved> {
+    let lower = face.to_ascii_lowercase();
+    let bold = style & 1 != 0;
+    let italic = style & 2 != 0;
+    let names: &[&str] = if lower.contains("mono") || lower.contains("console") || lower.contains("courier") || lower.contains("consolas") {
+        &["RobotoMono-Regular.ttf", "DroidSansMono.ttf", "CutiveMono.ttf", "Roboto-Regular.ttf", "DroidSans.ttf"]
+    } else if lower.contains("impact") || lower.contains("black") {
+        &["RobotoCondensed-Bold.ttf", "Roboto-Bold.ttf", "RobotoStatic-Bold.ttf", "DroidSans-Bold.ttf", "DroidSans.ttf"]
+    } else {
+        match (bold, italic) {
+            (false, false) => &["Roboto-Regular.ttf", "RobotoStatic-Regular.ttf", "DroidSans.ttf"],
+            (true, false) => &["Roboto-Bold.ttf", "RobotoStatic-Bold.ttf", "DroidSans-Bold.ttf", "DroidSans.ttf"],
+            (false, true) => &["Roboto-Italic.ttf", "RobotoStatic-Italic.ttf", "DroidSans.ttf"],
+            (true, true) => &["Roboto-BoldItalic.ttf", "RobotoStatic-BoldItalic.ttf", "DroidSans-Bold.ttf", "DroidSans.ttf"],
+        }
+    };
+    for dir in ["/system/fonts", "/product/fonts", "/system/product/fonts", "/system/font"] {
+        for name in names {
+            let path = std::path::Path::new(dir).join(name);
+            let Ok(data) = std::fs::read(&path) else { continue };
+            let Ok(parsed) = FontVec::try_from_vec_and_index(data.clone(), 0) else { continue };
+            if !font_has_latin_and_cyrillic(&parsed) {
+                continue;
+            }
+            return vec![Resolved { data: Arc::new(data), index: 0 }];
+        }
+    }
+    Vec::new()
+}
+
 fn resolve_font(face: &str, style: u32) -> Option<Resolved> {
     static CACHE: OnceLock<Mutex<HashMap<(String, u32), Option<Resolved>>>> = OnceLock::new();
     let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
@@ -124,9 +158,13 @@ fn resolve_font(face: &str, style: u32) -> Option<Resolved> {
         }
     }
     let mut candidates = Vec::new();
+    #[cfg(target_os = "android")]
+    candidates.extend(android_font_candidates(face, style));
     #[cfg(target_os = "linux")]
     candidates.extend(fc_match_candidates(face, style));
-    candidates.extend(fontdb_candidates(face, style));
+    if !(cfg!(target_os = "android") && !candidates.is_empty()) {
+        candidates.extend(fontdb_candidates(face, style));
+    }
     #[cfg(target_os = "linux")]
     if candidates.is_empty() {
         // Совсем без fontconfig и fontdb — хотя бы встроенный поиск по каталогам шрифтов.

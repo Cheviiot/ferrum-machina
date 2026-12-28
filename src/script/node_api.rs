@@ -32,19 +32,19 @@ pub(crate) struct Graph {
 impl Graph {
     pub fn load(root: &Path, map: &Path) -> Self {
         let mut g = Self::default();
-        if let Ok(doc) = xml::load(&root.join("data/models/animmodels.xml")) {
+        if let Ok(doc) = xml::load_shared(&root.join("data/models/animmodels.xml")) {
             for m in doc.children_named("model") {
                 if let Some(id) = m.attr("id") { g.models.entry(id.to_ascii_lowercase()).or_insert("SgGameUnitNode".into()); }
             }
         }
-        if let Ok(doc) = xml::load(&root.join("data/models/effects.xml")) {
+        if let Ok(doc) = xml::load_shared(&root.join("data/models/effects.xml")) {
             for m in doc.children_named("Node") {
                 if let Some(id) = m.attr("name") { g.models.insert(id.to_ascii_lowercase(), "SgNode".into()); }
             }
         }
         for path in [root.join("data/models/commonservers.xml"), crate::level::map_file(map, "servers.xml")] {
-            if let Ok(doc) = xml::load(&path) {
-                for server in std::iter::once(&doc).chain(doc.children.iter()) {
+            if let Ok(doc) = xml::load_shared(&path) {
+                for server in std::iter::once(doc.as_ref()).chain(doc.children.iter()) {
                     let class = match server.name.as_str() {
                         "LightsServer" => "SgPointLightSourceNode", "ProjectorsServer" => "SgProjectorNode",
                         "SpritesServer" => "SgSpriteNode", _ => continue,
@@ -55,7 +55,7 @@ impl Graph {
                 }
             }
         }
-        if let Ok(world) = xml::load(&crate::level::MapFiles::of(map).dir.join("world.xml")) {
+        if let Ok(world) = xml::load_shared(&crate::level::MapFiles::of(map).dir.join("world.xml")) {
             fn visit(g: &mut Graph, node: &xml::Element, counts: &mut [usize; 3]) -> u64 {
                 let class = node.attr("class").unwrap_or("SgNode").to_string();
                 let model = node.attr("id").unwrap_or("").to_ascii_lowercase();

@@ -1129,6 +1129,34 @@ fn sample_counts(adapter: &wgpu::Adapter, device: &wgpu::Device) -> Vec<u32> {
         .collect()
 }
 
+/// Текстура частиц, уже загруженная на видеокарту: кэш на устройство по пути. Частицы одни на все карты, а
+/// `Renderer::for_level` создаёт новый `ParticlePass` — без кэша 84 текстуры (DDS + загрузка) читались заново
+/// на каждой карте (~0,15 с на Android).
+pub(crate) fn cached_particle_texture(device: &wgpu::Device, queue: &wgpu::Queue, path: &std::path::Path) -> anyhow::Result<wgpu::TextureView> {
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+    static CACHE: Mutex<Option<(wgpu::Device, HashMap<std::path::PathBuf, wgpu::TextureView>)>> = Mutex::new(None);
+    let key = std::path::PathBuf::from(path.to_string_lossy().to_ascii_lowercase());
+    {
+        let mut guard = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.as_ref().is_none_or(|(d, _)| d != device) {
+            *guard = Some((device.clone(), HashMap::new()));
+        }
+        if let Some(view) = guard.as_ref().and_then(|(_, map)| map.get(&key)) {
+            return Ok(view.clone());
+        }
+    }
+    let tex = dds::load(path)?;
+    let view = upload_texture(device, queue, &tex);
+    let mut guard = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((d, map)) = guard.as_mut() {
+        if d == device {
+            map.entry(key).or_insert(view.clone());
+        }
+    }
+    Ok(view)
+}
+
 fn upload_texture(device: &wgpu::Device, queue: &wgpu::Queue, tex: &dds::Texture) -> wgpu::TextureView {
     let compressed = matches!(tex.format, dds::Format::Bc1 | dds::Format::Bc2 | dds::Format::Bc3);
     let bc = compressed && device.features().contains(wgpu::Features::TEXTURE_COMPRESSION_BC);
@@ -2064,7 +2092,7 @@ impl Renderer {
         // Независимые проходы, конвейеры, текстуры ландшафта и логотипы — параллельно: на Android это ~2,2 с работы
         // одного потока в первой загрузке (создание шейдерных модулей/конвейеров и декодирование текстур), но задачи
         // друг от друга не зависят. Задач больше, чем ядер: тяжёлые (SSR, тени, сцена, частицы, вода) не ждут друг друга.
-        let (ssr, ao, froxel, vclouds, god_rays, contour, mut light_pass, post_pass, film, grade, ui, terrain_shadow, water_reflection, water, refraction, env_cube, (shadow_pipeline, shadow_thin_pipeline, shadow_depth_pipeline), ScenePipelines { sky: sky_pipeline, stars: stars_pipeline, terrain: terrain_pipeline, model: model_pipeline, model_two_sided: model_pipeline_two_sided, opaque_model, foliage_model, grass: grass_pipeline, road: road_pipeline, road_underlay: road_underlay_pipeline, tracer: tracer_pipeline }, mut particle_pass, tile_index, heights, terrain_vertices, terrain_indices, terrain_chunks, puddle_basins, tile_array, ray, missing_tex, logos, belong_logos) = std::thread::scope(|scope| {
+        let (ssr, ao, froxel, vclouds, god_rays, contour, mut light_pass, post_pass, film, grade, ui, terrain_shadow, water_reflection, water, refraction, env_cube, (shadow_pipeline, shadow_thin_pipeline, shadow_depth_pipeline), ScenePipelines { sky: sky_pipeline, stars: stars_pipeline, terrain: terrain_pipeline, model: model_pipeline, model_two_sided: model_pipeline_two_sided, opaque_model, foliage_model, grass: grass_pipeline, road: road_pipeline, road_underlay: road_underlay_pipeline, tracer: tracer_pipeline }, mut particle_pass, tile_index, heights, terrain_vertices, terrain_indices, terrain_chunks, puddle_basins, tile_array, ray, missing_tex, logos, belong_logos, grass_kinds) = std::thread::scope(|scope| {
             let h_ssr = scope.spawn(|| (ssr::SsrPass::new(&device, samples), ao::AoPass::new(&device, samples)));
             let h_skyfx = scope.spawn(|| (
                 froxel::Froxel::new(&device, &globals_layout),
@@ -2160,6 +2188,7 @@ impl Renderer {
                     .unwrap_or_default();
                 (logos, belong_logos)
             });
+            let h_grass = scope.spawn(|| grass::load(game, &level.grass, &level.terrain, &level.roads));
             let (ssr, ao) = join_thread(h_ssr, "SSR и AO");
             let (froxel, vclouds, god_rays, contour) = join_thread(h_skyfx, "неба и эффектов");
             let (light_pass, post_pass, film, grade, ui, terrain_shadow) = join_thread(h_light, "света и постэффектов");
@@ -2171,10 +2200,11 @@ impl Renderer {
             let (tile_index, heights, terrain_vertices, terrain_indices, terrain_chunks) = join_thread(h_terrain_a, "ландшафта");
             let (puddle_basins, tile_array, missing_tex) = join_thread(h_terrain_b, "текстур ландшафта");
             let (logos, belong_logos) = join_thread(h_logos, "логотипов");
+            let grass_kinds = join_thread(h_grass, "травы");
             let ray = rt_supported.then(|| raytrace::RayTrace::new(&device, &queue, [tile_index.clone(), tile_array.clone()]));
             let ScenePipelines { sky: sky_pipeline, stars: stars_pipeline, terrain: terrain_pipeline, model: model_pipeline, model_two_sided: model_pipeline_two_sided, opaque_model, foliage_model, grass: grass_pipeline, road: road_pipeline, road_underlay: road_underlay_pipeline, tracer: tracer_pipeline } = scene;
             let (shadow_pipeline, shadow_thin_pipeline, shadow_depth_pipeline) = shadow;
-            (ssr, ao, froxel, vclouds, god_rays, contour, light_pass, post_pass, film, grade, ui, terrain_shadow, water_reflection, water, refraction, env_cube, (shadow_pipeline, shadow_thin_pipeline, shadow_depth_pipeline), ScenePipelines { sky: sky_pipeline, stars: stars_pipeline, terrain: terrain_pipeline, model: model_pipeline, model_two_sided: model_pipeline_two_sided, opaque_model, foliage_model, grass: grass_pipeline, road: road_pipeline, road_underlay: road_underlay_pipeline, tracer: tracer_pipeline }, particle_pass, tile_index, heights, terrain_vertices, terrain_indices, terrain_chunks, puddle_basins, tile_array, ray, missing_tex, logos, belong_logos)
+            (ssr, ao, froxel, vclouds, god_rays, contour, light_pass, post_pass, film, grade, ui, terrain_shadow, water_reflection, water, refraction, env_cube, (shadow_pipeline, shadow_thin_pipeline, shadow_depth_pipeline), ScenePipelines { sky: sky_pipeline, stars: stars_pipeline, terrain: terrain_pipeline, model: model_pipeline, model_two_sided: model_pipeline_two_sided, opaque_model, foliage_model, grass: grass_pipeline, road: road_pipeline, road_underlay: road_underlay_pipeline, tracer: tracer_pipeline }, particle_pass, tile_index, heights, terrain_vertices, terrain_indices, terrain_chunks, puddle_basins, tile_array, ray, missing_tex, logos, belong_logos, grass_kinds)
         });
         let mut missing_tex = missing_tex;
         stats.missing_textures.append(&mut missing_tex);
@@ -2346,61 +2376,100 @@ impl Renderer {
         let placement_slots = placement_keys.iter().map(|(id, instance)| model_index.get(id).map(|&m| (m, new_slot[id][*instance as usize]))).collect();
 
         let mut grass_models = Vec::new();
-        match grass::load(game, &level.grass, &level.terrain, &level.roads) {
+        match grass_kinds {
             Ok(kinds) => {
-                for kind in kinds {
-                    let loaded = gam::Model::load(&kind.model).map_err(|e| format!("{e:#}")).and_then(|mut model| {
-                        let radius = model_radius(&model);
-                        if let Some(density) = grass_density.filter(|&n| n < 100) {
-                            grasspress::thin_leaves(&mut model, density);
-                        }
-                        grasspress::mark_leaves(&mut model);
-                        let sparse: Vec<_> = if grass_density.is_none() {
-                            model.meshes.iter_mut().map(|mesh| {
-                                let indices = grasspress::leaf_indices(mesh, GRASS_DENSITY);
-                                grasspress::mark_density(mesh, &indices);
-                                indices
-                            }).collect()
-                        } else {
-                            Vec::new()
-                        };
-                        let (mut meshes, materials) = factory.model(&model, 0, Shading::Ground, &mut stats)
-                            .ok_or_else(|| "нет скинов".to_string())?;
-                        if grass_density.is_none() {
-                            let dense = meshes.clone();
-                            for mesh in &mut meshes {
-                                let indices = &sparse[mesh.source];
-                                if indices.len() < mesh.index_count as usize {
-                                    mesh.indices = index_buffer(&device, indices);
-                                    mesh.index_count = indices.len() as u32;
-                                }
+                // Виды травы независимы: чтение GAM, материалы и буферы готовим по потокам (на Android до ~0,14 с).
+                let load_kind = |kind: &grass::GrassKind, lstats: &mut Stats| -> Result<(ModelGpu, Option<Vec<MeshGpu>>), String> {
+                    let mut model = gam::Model::load(&kind.model).map_err(|e| format!("{e:#}"))?;
+                    let radius = model_radius(&model);
+                    if let Some(density) = grass_density.filter(|&n| n < 100) {
+                        grasspress::thin_leaves(&mut model, density);
+                    }
+                    grasspress::mark_leaves(&mut model);
+                    let sparse: Vec<_> = if grass_density.is_none() {
+                        model.meshes.iter_mut().map(|mesh| {
+                            let indices = grasspress::leaf_indices(mesh, GRASS_DENSITY);
+                            grasspress::mark_density(mesh, &indices);
+                            indices
+                        }).collect()
+                    } else {
+                        Vec::new()
+                    };
+                    let (mut meshes, materials) = factory.model(&model, 0, Shading::Ground, lstats).ok_or_else(|| "нет скинов".to_string())?;
+                    let dense = if grass_density.is_none() {
+                        let dense = meshes.clone();
+                        for mesh in &mut meshes {
+                            let indices = &sparse[mesh.source];
+                            if indices.len() < mesh.index_count as usize {
+                                mesh.indices = index_buffer(&device, indices);
+                                mesh.index_count = indices.len() as u32;
                             }
-                            grass_order.add_dense(dense);
                         }
-                        Ok(((meshes, materials), radius))
+                        Some(dense)
+                    } else {
+                        None
+                    };
+                    let (order, chunks) = chunk_instances(&kind.instances, radius);
+                    let sorted: Vec<[f32; 16]> = order.iter().map(|&i| kind.instances[i]).collect();
+                    let gpu = ModelGpu {
+                        meshes,
+                        shadow_meshes: None,
+                        materials,
+                        instances: vertex_buffer(&device, &sorted),
+                        instance_offset: 0,
+                        instance_count: kind.instances.len() as u32,
+                        casts_shadow: false,
+                        thin_shadow: false,
+                        chunks,
+                        anim: None,
+                        cpu: sorted,
+                        radius,
+                        bounds: [Vec3::ZERO; 2],
+                    };
+                    Ok((gpu, dense))
+                };
+                let empty_stats = || Stats { models: 0, instances: 0, road_triangles: 0, grass: 0, textures: 0, missing_textures: Vec::new(), failed_models: Vec::new() };
+                let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).clamp(1, 8).min(kinds.len().max(1));
+                let chunk_size = kinds.len().div_ceil(threads.max(1));
+                let mut done: Vec<(usize, Result<(ModelGpu, Option<Vec<MeshGpu>>), String>)> = Vec::with_capacity(kinds.len());
+                let run = |kind: &grass::GrassKind, lstats: &mut Stats| (kind.instances.len(), load_kind(kind, lstats).map_err(|e| format!("{}: {e}", kind.model.display())));
+                if threads <= 1 || kinds.len() <= 1 {
+                    let mut lstats = empty_stats();
+                    for kind in &kinds {
+                        done.push(run(kind, &mut lstats));
+                    }
+                    stats.missing_textures.extend(lstats.missing_textures);
+                } else {
+                    let run = &run;
+                    std::thread::scope(|scope| {
+                        let handles: Vec<_> = kinds
+                            .chunks(chunk_size)
+                            .map(|chunk| {
+                                let run = &*run;
+                                scope.spawn(move || {
+                                    let mut lstats = empty_stats();
+                                    let out: Vec<_> = chunk.iter().map(|kind| run(kind, &mut lstats)).collect();
+                                    (out, lstats)
+                                })
+                            })
+                            .collect();
+                        for h in handles {
+                            let (out, lstats) = h.join().unwrap_or_else(|_| std::panic::resume_unwind(Box::new("поток травы")));
+                            stats.missing_textures.extend(lstats.missing_textures);
+                            done.extend(out);
+                        }
                     });
-                    match loaded {
-                        Ok(((meshes, materials), radius)) => {
-                            stats.grass += kind.instances.len();
-                            let (order, chunks) = chunk_instances(&kind.instances, radius);
-                            let sorted: Vec<[f32; 16]> = order.iter().map(|&i| kind.instances[i]).collect();
-                            grass_models.push(ModelGpu {
-                                meshes,
-                                shadow_meshes: None,
-                                materials,
-                                instances: vertex_buffer(&device, &sorted),
-                                instance_offset: 0,
-                                instance_count: kind.instances.len() as u32,
-                                casts_shadow: false,
-                                thin_shadow: false,
-                                chunks,
-                                anim: None,
-                                cpu: sorted,
-                                radius,
-                                bounds: [Vec3::ZERO; 2],
-                            });
+                }
+                for (count, res) in done {
+                    match res {
+                        Ok((gpu, dense)) => {
+                            stats.grass += count;
+                            if let Some(dense) = dense {
+                                grass_order.add_dense(dense);
+                            }
+                            grass_models.push(gpu);
                         }
-                        Err(e) => stats.failed_models.push(format!("{}: {e}", kind.model.display())),
+                        Err(e) => stats.failed_models.push(e),
                     }
                 }
             }
@@ -2546,7 +2615,7 @@ impl Renderer {
             anim_next: HashMap::new(),
             dynamic_world: Vec::new(),
             dynamic_effects: Vec::new(),
-            effects_lib: std::sync::Arc::new(crate::effects::Library::load(game)),
+            effects_lib: crate::effects::Library::shared(game),
             next_effect: 1,
             effect_events: Vec::new(),
             collect_effects: false,

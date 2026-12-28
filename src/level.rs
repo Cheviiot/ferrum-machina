@@ -829,7 +829,7 @@ impl Level {
                 let mut placements = Vec::new();
                 let mut sounds = Vec::new();
                 let mut particles = Vec::new();
-                match xml::load(&world_path) {
+                match xml::load_shared(&world_path) {
                     Ok(world) => {
                         for node in &world.children {
                             collect_world(node, Vec3::ZERO, Quat::IDENTITY, Vec3::ONE, &terrain, game, &mut placements, &mut sounds, &mut particles);

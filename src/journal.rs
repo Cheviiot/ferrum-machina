@@ -162,14 +162,14 @@ impl QuestInfos {
     /// `QuestInfoManager::LoadFromFile`: `QuestInfoResource`, при повторе имени — первое описание.
     pub fn load(path: &Path) -> QuestInfos {
         let mut infos = QuestInfos::default();
-        let doc = match xml::load(path) {
+        let doc = match xml::load_shared(path) {
             Ok(d) => d,
             Err(e) => {
                 println!("описания квестов: {}: {e:#}", path.display());
                 return infos;
             }
         };
-        let root = if doc.name == "QuestInfoResource" { Some(&doc) } else { doc.child("QuestInfoResource") };
+        let root = if doc.name == "QuestInfoResource" { Some(doc.as_ref()) } else { doc.child("QuestInfoResource") };
         for n in root.into_iter().flat_map(|r| r.children_named("QuestInfo")) {
             if let Some(info) = QuestInfo::read(n) {
                 infos.map.entry(info.name.clone()).or_insert(info);

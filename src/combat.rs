@@ -81,7 +81,7 @@ pub struct Props {
 impl Props {
     pub fn load(path: &Path) -> Self {
         let mut p = Props { min_burst: 1000, max_burst: 4000, between_bursts: 500, range_mult: 1.0, reaim: 0.3, game_time_mult: 60.0, walk_dist: (300.0, 320.0) };
-        let Ok(doc) = xml::load(path) else { return p };
+        let Ok(doc) = xml::load_shared(path) else { return p };
         fn find<'a>(el: &'a xml::Element, attr: &str) -> Option<&'a str> {
             el.attr(attr).or_else(|| el.children.iter().find_map(|c| find(c, attr)))
         }
@@ -167,7 +167,7 @@ fn walk(dir: &Path, el: &xml::Element, out: &mut Vec<xml::Element>, depth: u32) 
             if let Some(file) = c.attr("File") {
                 let want = file.to_ascii_lowercase();
                 let found = std::fs::read_dir(dir).ok().and_then(|d| d.flatten().map(|e| e.path()).find(|p| p.file_name().is_some_and(|n| n.to_string_lossy().to_ascii_lowercase() == want)));
-                if let Some(doc) = found.and_then(|p| xml::load(&p).ok()) {
+                if let Some(doc) = found.and_then(|p| xml::load_shared(&p).ok()) {
                     walk(dir, &doc, out, depth + 1);
                 }
             }
@@ -180,7 +180,7 @@ impl Tactics {
     pub fn load(root: &Path) -> Self {
         let dir = root.join("data/gamedata/gameobjects");
         let mut protos = Vec::new();
-        if let Ok(doc) = xml::load(&dir.join("gameobjects.xml")) {
+        if let Ok(doc) = xml::load_shared(&dir.join("gameobjects.xml")) {
             walk(&dir, &doc, &mut protos, 0);
         }
         let mut t = Tactics::default();

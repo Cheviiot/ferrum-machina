@@ -106,9 +106,25 @@ pub struct Library {
 }
 
 impl Library {
+    /// Общая библиотека эффектов на запуск: `effects.xml`/`animmodels.xml` игры не меняются, а `Renderer::new`
+    /// зовётся на каждой карте.
+    pub fn shared(game: &Game) -> std::sync::Arc<Library> {
+        use std::sync::{Arc, Mutex};
+        static CACHE: Mutex<Option<(std::path::PathBuf, Arc<Library>)>> = Mutex::new(None);
+        let mut guard = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((root, lib)) = guard.as_ref() {
+            if root == &game.root {
+                return lib.clone();
+            }
+        }
+        let lib = Arc::new(Library::load(game));
+        *guard = Some((game.root.clone(), lib.clone()));
+        lib
+    }
+
     pub fn load(game: &Game) -> Library {
         let mut prefabs = HashMap::new();
-        if let Ok(doc) = xml::load(&game.root.join("data/models/effects.xml")) {
+        if let Ok(doc) = xml::load_shared(&game.root.join("data/models/effects.xml")) {
             for n in doc.children_named("Node") {
                 let Some(name) = n.attr("name") else { continue };
                 let multi = n.attr("multi").is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true"));

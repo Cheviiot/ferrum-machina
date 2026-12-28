@@ -3946,6 +3946,18 @@ fn stage_init() {
     loading::put(0, "InitWorld");
 }
 
+/// Заменить рендер карты: старый освобождает GPU-ресурсы (~0,3 с на Android) в фоновом потоке, чтобы загрузка
+/// карты и первый кадр новой не ждали этого.
+fn replace_renderer(renderer: &mut Renderer, next: Renderer) {
+    let old = std::mem::replace(renderer, next);
+    #[cfg(target_os = "android")]
+    {
+        let _ = std::thread::Builder::new().name("drop renderer".into()).spawn(move || drop(old));
+    }
+    #[cfg(not(target_os = "android"))]
+    drop(old);
+}
+
 /// Загрузить карту заново, с новыми скриптами (`/map` из меню: новая игра, выход в главное меню):
 /// карта, её рендер на том же устройстве, бой.
 fn start_level(game: &Game, renderer: &mut Renderer, name: &str, fog: (f32, f32)) -> Result<(Level, Drive)> {
@@ -3957,7 +3969,7 @@ fn start_level(game: &Game, renderer: &mut Renderer, name: &str, fog: (f32, f32)
     stage_init();
     drive.start_scripts(game, &level);
     drive.sync(game, &mut level, &mut next_renderer);
-    *renderer = next_renderer;
+    replace_renderer(renderer, next_renderer);
     loading::put(100, "InitWorld");
     println!("карта {name} загружена за {:.2} с", started.elapsed().as_secs_f32());
     Ok((level, drive))
@@ -3993,7 +4005,7 @@ fn load_game(game: &Game, renderer: &mut Renderer, dir: &std::path::Path, fog: (
     let built = (|| -> Result<(Level, Drive)> {
         let level = Level::load(game, &saved.map).with_context(|| format!("карта {}", saved.map))?;
         let next = renderer.for_level(game, &level, fog)?;
-        *renderer = next;
+        replace_renderer(renderer, next);
         stage_world();
         let mut drive = Drive::new(game, &level, renderer, None, &outfit).ok_or_else(|| anyhow::anyhow!("в сейве нет машины игрока"))?;
         drive.forget_outfit();
@@ -4252,7 +4264,7 @@ fn next_map(game: &Game, renderer: &mut Renderer, carry: drive::Carry, fog: (f32
         }
     }
     let next_renderer = renderer.for_level(game, &level, fog)?;
-    *renderer = next_renderer;
+    replace_renderer(renderer, next_renderer);
     stage_world();
     let mut drive = Drive::new(game, &level, renderer, None, &drive::Outfit::default()).ok_or_else(|| anyhow::anyhow!("на карте {name} нет машины игрока"))?;
     stage_init();

@@ -532,7 +532,21 @@ fn parse_mode(e: &xml::Element) -> Mode {
 impl System {
     /// `ParticleSystem::Factory(fileName)` → `New(Class)` → `Read`.
     pub fn load(game: &Game, path: &str) -> Option<System> {
-        let doc = xml::load(&game.resolve(path)).ok()?;
+        use std::sync::{Mutex, OnceLock};
+        static CACHE: OnceLock<Mutex<HashMap<(std::path::PathBuf, String), Option<System>>>> = OnceLock::new();
+        let resolved = game.resolve(path);
+        let key = (game.root.clone(), resolved.to_string_lossy().to_ascii_lowercase());
+        if let Some(hit) = CACHE.get_or_init(|| Mutex::new(HashMap::new())).lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
+            return hit.clone();
+        }
+        let loaded = Self::load_uncached(game, &resolved);
+        CACHE.get_or_init(|| Mutex::new(HashMap::new())).lock().unwrap_or_else(|e| e.into_inner()).insert(key, loaded.clone());
+        loaded
+    }
+
+    /// Разбор `.psys` без кэша (`System::load` кэширует по файлу: системы одни на все карты и загрузки рендера).
+    fn load_uncached(game: &Game, resolved: &std::path::Path) -> Option<System> {
+        let doc = xml::load(resolved).ok()?;
         let ps = if doc.name == "PS" { &doc } else { doc.child("PS")? };
         let class = match ps.attr("Class").map(str::trim) {
             Some("Quad") => Class::Quad,
@@ -1365,8 +1379,8 @@ impl Particles {
             paths.push(crate::level::map_file(d, "servers.xml"));
         }
         for p in paths {
-            let Ok(doc) = xml::load(&p) else { continue };
-            for s in std::iter::once(&doc).chain(doc.children.iter()).filter(|e| e.name == "ParticlesServer") {
+            let Ok(doc) = xml::load_shared(&p) else { continue };
+            for s in std::iter::once(doc.as_ref()).chain(doc.children.iter()).filter(|e| e.name == "ParticlesServer") {
                 for it in s.children_named("Item") {
                     if let (Some(id), Some(f)) = (it.attr("id"), it.attr("file")) {
                         files.entry(id.trim().to_ascii_uppercase()).or_insert_with(|| f.trim().to_string());
