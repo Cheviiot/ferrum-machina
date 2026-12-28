@@ -253,8 +253,9 @@ fn decode_blocks(format: Format, src: &[u8], w: usize, h: usize) -> Vec<u8> {
     let block = if format == Format::Bc1 { 8 } else { 16 };
     let mut out = vec![0u8; w * h * 4];
     let mut px = [[0u8; 4]; 16];
+    let bw = w.div_ceil(4);
     for (i, data) in src.chunks_exact(block).enumerate() {
-        let (bx, by) = (i % w.div_ceil(4), i / w.div_ceil(4));
+        let (bx, by) = (i % bw, i / bw);
         match format {
             Format::Bc1 => decode_color(data, true, &mut px),
             Format::Bc2 => {
@@ -268,10 +269,23 @@ fn decode_blocks(format: Format, src: &[u8], w: usize, h: usize) -> Vec<u8> {
                 decode_alpha(data, &mut px);
             }
         }
-        for (k, p) in px.iter().enumerate() {
-            let (x, y) = (bx * 4 + k % 4, by * 4 + k / 4);
-            if x < w && y < h {
-                out[(y * w + x) * 4..][..4].copy_from_slice(p);
+        let (x0, y0) = (bx * 4, by * 4);
+        if x0 + 4 <= w && y0 + 4 <= h {
+            // Полный блок внутри изображения: пишем 4×4 без проверок границ на каждый пиксель — почти все
+            // блоки текстур здесь, а на телефоне без BC декодирование идёт на CPU для каждой текстуры.
+            for row in 0..4 {
+                let dst = &mut out[((y0 + row) * w + x0) * 4..][..16];
+                let src_row = &px[row * 4..row * 4 + 4];
+                for col in 0..4 {
+                    dst[col * 4..col * 4 + 4].copy_from_slice(&src_row[col]);
+                }
+            }
+        } else {
+            for (k, p) in px.iter().enumerate() {
+                let (x, y) = (x0 + k % 4, y0 + k / 4);
+                if x < w && y < h {
+                    out[(y * w + x) * 4..][..4].copy_from_slice(p);
+                }
             }
         }
     }

@@ -1374,10 +1374,13 @@ fn upload_texture(device: &wgpu::Device, queue: &wgpu::Queue, tex: &dds::Texture
     };
     // Видеокарта без BC получает все уровни, распакованные в RGBA8 (AMD/NVIDIA/эмулятор — как есть, без распаковки).
     // Пишем уровни прямо из `mips` (без склейки в один `Vec` и лишней копии): на UI и материалах это десятки-сотни МБ.
-    let levels: Vec<std::borrow::Cow<'_, [u8]>> = if bc {
+    let decoded;
+    let levels: Vec<std::borrow::Cow<'_, [u8]>> = if bc || tex.format == dds::Format::Rgba8 {
+        // BGRA/RGBA8 уже в нужном формате и BC-текстуры на GPU с BC — не копируем мипы лишний раз.
         tex.mips.iter().map(|m| std::borrow::Cow::Borrowed(m.as_slice())).collect()
     } else {
-        tex.decode_rgba_mips().into_iter().map(|m| std::borrow::Cow::<[u8]>::Owned(m)).collect()
+        decoded = tex.decode_rgba_mips();
+        decoded.iter().map(|m| std::borrow::Cow::<[u8]>::Borrowed(m.as_slice())).collect()
     };
     let faces = tex.faces.max(1) as usize;
     let levels_per_face = (levels.len() / faces).max(1);

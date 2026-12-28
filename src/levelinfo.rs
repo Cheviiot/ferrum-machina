@@ -227,7 +227,7 @@ impl VisMap {
 }
 
 /// Менеджер сведений о картах (`LevelInfoManager`).
-#[derive(Default, Debug)]
+#[derive(Default, Debug, Clone)]
 pub struct LevelInfos {
     /// Описания карт по порядку файла (номер описания — место в списке плюс один).
     pub levels: Vec<LevelInfo>,
@@ -254,7 +254,20 @@ pub struct LevelInfos {
 
 impl LevelInfos {
     /// `LevelInfoManager::Init`: описания из `pathToLevelInfo`, размеры из `.ssl` карт, круг видимости.
+    /// Зовётся меню и `Script::new` на каждую загрузку — таблица статична, кэшируем на процесс и отдаём копию.
     pub fn load(root: &Path) -> LevelInfos {
+        use std::sync::{Mutex, OnceLock};
+        static CACHE: OnceLock<Mutex<std::collections::HashMap<std::path::PathBuf, LevelInfos>>> = OnceLock::new();
+        let key = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+        if let Some(hit) = CACHE.get_or_init(|| Mutex::new(std::collections::HashMap::new())).lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
+            return hit.clone();
+        }
+        let loaded = Self::load_uncached(root);
+        CACHE.get_or_init(|| Mutex::new(std::collections::HashMap::new())).lock().unwrap_or_else(|e| e.into_inner()).insert(key, loaded.clone());
+        loaded
+    }
+
+    fn load_uncached(root: &Path) -> LevelInfos {
         let config = crate::game::read_config(root);
         let path = |p: &str| root.join(p.trim().replace('\\', "/"));
         let mut m = LevelInfos { radius: config.get("minimapvisibilityradius").and_then(|v| v.trim().parse().ok()).unwrap_or(512), names_enabled: true, ..Default::default() };
