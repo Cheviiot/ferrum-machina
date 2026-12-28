@@ -1098,6 +1098,9 @@ impl Physics {
         // садились на ветви в 25 м над дорогой. Дороги — выше, до этой перестройки дерева: прежде они ставились после
         // посадки, луч их не видел, и ломаемые на полотне садились на рельеф под ним — в дорогу на 0,2–0,4 м (№278).
         self.refresh_queries(true);
+        // Формы ломаемых (геомы модели или коробка `Size`) тоже не зависят от экземпляра при тех же модели,
+        // масштабе и размере: на r1m1 тысячи деревьев/ящиков делят десятки форм, а не строят геомы заново.
+        let mut break_shapes: HashMap<(&str, [u32; 3], [u32; 3]), (Vec<(SharedShape, Isometry3<f32>)>, bool)> = HashMap::new();
         for (index, p) in level.placements.iter().enumerate() {
             let Some(b) = p.breakable else { continue };
             let mut pos = p.pos;
@@ -1117,7 +1120,11 @@ impl Physics {
             let half_size = b.size * p.scale.abs() * 0.5;
             let half = Vector3::new(half_size.x, half_size.y, half_size.z);
             let model = models.entry(p.model.as_str()).or_insert_with(|| game.model_file(&p.model).and_then(|f| gam::Model::shared(&f).ok()));
-            let (shapes, model_shapes) = breakable_shapes(model.as_deref(), p.scale, half_size);
+            let break_key = (p.model.as_str(), p.scale.to_array().map(f32::to_bits), half_size.to_array().map(f32::to_bits));
+            let (shapes, model_shapes) = break_shapes
+                .entry(break_key)
+                .or_insert_with(|| breakable_shapes(model.as_deref(), p.scale, half_size))
+                .clone();
             // `GetBounds` — полные размеры первой формы (коробки); половина большей из X и Z — высота шарнира.
             let hinge = shapes[0].0.as_cuboid().map_or(half.x.max(half.z), |c| c.half_extents.x.max(c.half_extents.z));
             let colliders: Vec<ColliderHandle> = shapes

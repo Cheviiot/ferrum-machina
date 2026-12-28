@@ -2346,6 +2346,59 @@ fn join_thread<T>(h: std::thread::ScopedJoinHandle<'_, T>, what: &str) -> T {
     h.join().unwrap_or_else(|_| std::panic::resume_unwind(Box::new(format!("поток {what}"))))
 }
 
+
+/// Собрать модель в кэш подвижных: разобрать `.gam` (общий кэш), материалы скина и буферы мешей.
+/// Вынесено из `Renderer::cached`, чтобы параллельная предзагрузка могла работать со своими локальными картами.
+#[allow(clippy::too_many_arguments)]
+fn build_cached_model(
+    game: &Game,
+    key: &ModelKey,
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    grass: &grasspress::Press,
+    material_layout: &wgpu::BindGroupLayout,
+    repeat_sampler: &wgpu::Sampler,
+    clamp_sampler: &wgpu::Sampler,
+    textures: &TextureCache,
+    logos: Option<&gam::Model>,
+    dynamic_cache: &mut HashMap<ModelKey, (Vec<MeshGpu>, Vec<MaterialGpu>, f32, std::sync::Arc<gam::Model>)>,
+    dynamic_parts: &mut HashMap<String, DynamicParts>,
+    stats: &mut Stats,
+) -> Option<()> {
+    let (model_id, skin, cfg) = (key.0.as_str(), key.1, key.2);
+    if !dynamic_cache.contains_key(key) {
+        if !dynamic_parts.contains_key(model_id) {
+            let file = game.model_file(model_id)?;
+            // Скорость анимаций подлодок правится (`submarine_clip_speed`): её модель не берём из общего кэша.
+            let model = if is_submarine_model(game, model_id) {
+                let mut owned = gam::Model::load(&file).ok()?;
+                submarine_clip_speed(game, model_id, &mut owned);
+                std::sync::Arc::new(owned)
+            } else {
+                match loader::take_model(&file) {
+                    Some(m) => std::sync::Arc::new(m.ok()?),
+                    None => gam::Model::shared(&file).ok()?,
+                }
+            };
+            let parts = DynamicParts { model, skins: HashMap::new(), buffers: Vec::new() };
+            dynamic_parts.insert(model_id.to_string(), parts);
+        }
+        let parts = dynamic_parts.get_mut(model_id)?;
+        let model = parts.model.clone();
+        let skin = if skin == SKIN_WRECK { game.wreck_skin(model_id, model.skins.len()) } else { skin };
+        let factory = MaterialFactory { grass, device, queue, game, layout: material_layout, repeat: repeat_sampler, clamp: clamp_sampler, textures, logos };
+        if !parts.skins.contains_key(&skin) {
+            let built = factory.skin_materials(&model, skin, Shading::Lit, stats)?;
+            parts.skins.insert(skin, built);
+        }
+        let (materials, logo) = parts.skins[&skin].clone();
+        let meshes = factory.cfg_meshes(&model, cfg, &materials, logo, &mut parts.buffers);
+        let radius = model_radius(&model);
+        dynamic_cache.insert(key.clone(), (meshes, materials, radius, model));
+    }
+    Some(())
+}
+
 impl Renderer {
     /// Снимок настоящих экземпляров графа рендера; модель и матрицы, включая не представленные объектом сцены.
     pub fn dump_scene_graph(&self, file: &std::path::Path) -> std::io::Result<()> {
@@ -3011,17 +3064,19 @@ impl Renderer {
             Err(e) => eprintln!("трава: {e:#}"),
         }
 
+        // Дороги и обрывы независимы друг от друга (свои текстуры, буферы и привязки материала): строим их
+        // параллельно, как статику и траву, а порядок батчей сохраняем (важно для прозрачных полотен).
         let (mut road_batches, mut cliff_batches) = (Vec::new(), Vec::new());
-        for batch in &level.roads {
-            let (view, has_alpha) = factory.texture(batch.texture.as_deref(), &mut stats);
-            let detail = batch.detail.as_deref().map(|p| factory.texture(Some(p), &mut stats).0);
+        let road_one = |batch: &crate::roads::RoadBatch, lstats: &mut Stats| -> BatchGpu {
+            let (view, has_alpha) = factory.texture(batch.texture.as_deref(), lstats);
+            let detail = batch.detail.as_deref().map(|p| factory.texture(Some(p), lstats).0);
             let uniform = if batch.ground {
                 MaterialUniform { diffuse: [1.0; 4], flags: [0.0, 0.0, 0.0, 1.0], extra: [0.0, 0.0, 0.0, if detail.is_none() { 0.0 } else if batch.soft_detail { 2.0 } else { 1.0 }], shade: [0.0; 4], light: [0.0; 4] }
             } else {
                 MaterialUniform { diffuse: [1.0; 4], flags: [has_alpha as u8 as f32, 0.0, 0.0, 0.0], extra: [0.0; 4], shade: [0.0; 4], light: [0.0; 4] }
             };
-            stats.road_triangles += batch.indices.len() / 3;
-            let gpu = BatchGpu {
+            lstats.road_triangles += batch.indices.len() / 3;
+            BatchGpu {
                 vertices: vertex_buffer(&device, &batch.vertices),
                 indices: index_buffer(&device, &batch.indices),
                 index_count: batch.indices.len() as u32,
@@ -3030,7 +3085,37 @@ impl Renderer {
                     Some(d) => factory.bind_layers(&view, d, &factory.textures.white, &factory.textures.flat, &factory.textures.cube, true, uniform),
                     None => factory.bind(&view, batch.ground, uniform),
                 },
-            };
+            }
+        };
+        let road_threads = std::thread::available_parallelism().map_or(1, |n| n.get()).clamp(1, 8).min(level.roads.len().max(1));
+        let road_gpus: Vec<BatchGpu> = if road_threads <= 1 || level.roads.len() <= 1 {
+            level.roads.iter().map(|batch| road_one(batch, &mut stats)).collect()
+        } else {
+            let chunk = level.roads.len().div_ceil(road_threads);
+            let road_one = &road_one;
+            let empty_stats = &empty_stats;
+            std::thread::scope(|scope| {
+                let handles: Vec<_> = level.roads
+                    .chunks(chunk)
+                    .map(|part| {
+                        scope.spawn(move || {
+                            let mut lstats = empty_stats();
+                            let out: Vec<BatchGpu> = part.iter().map(|batch| road_one(batch, &mut lstats)).collect();
+                            (out, lstats)
+                        })
+                    })
+                    .collect();
+                let mut all = Vec::with_capacity(level.roads.len());
+                for h in handles {
+                    let (out, lstats) = h.join().unwrap_or_else(|_| std::panic::resume_unwind(Box::new("поток дорог")));
+                    stats.missing_textures.extend(lstats.missing_textures);
+                    stats.road_triangles += lstats.road_triangles;
+                    all.extend(out);
+                }
+                all
+            })
+        };
+        for (batch, gpu) in level.roads.iter().zip(road_gpus) {
             if batch.ground {
                 road_batches.push(gpu)
             } else {
@@ -3241,9 +3326,10 @@ impl Renderer {
         crate::perf::warm(&game.root);
         let (textures, models) = self.particles.preload(game);
         let n_textures = textures.len();
+        let n_models = models.len();
         if self.main_menu {
             // В главном меню текстуры частиц до игры не нужны: грузим их в общий кэш текстур фоновым потоком
-            // (при первом эффекте на карте они уже готовы), не задерживая показ меню (~0,15 с на Android).
+            // (при первом эффекте на карте они уже готовы), не задерживая показ меню (~0,1–0,15 с на Android).
             let (device, queue) = (self.device.clone(), self.queue.clone());
             let _ = std::thread::Builder::new().name("частицы фоново".into()).spawn(move || {
                 for path in &textures {
@@ -3253,11 +3339,12 @@ impl Renderer {
         } else {
             self.particle_pass.preload(&self.device, &self.queue, &textures);
         }
-        for model in &models {
-            self.cached(game, &(model.to_ascii_lowercase(), 0, 0));
-        }
+        // Модели частиц собираем параллельно по потокам (свои локальные dynamic_cache/dynamic_parts, затем
+        // слияние): на Android это ~0,1 с одного потока. В главном меню кэш переносится в карту (`RendererCarry`),
+        // поэтому при загрузке карты частицы уже готовы.
+        self.preload_models(game, &models);
         let _ = crate::perf::take();
-        println!("заранее: частицы — {} текстур, {} моделей, {:.0} мс", n_textures, models.len(), t.elapsed().as_secs_f64() * 1000.0);
+        println!("заранее: частицы — {} текстур, {} моделей, {:.0} мс", n_textures, n_models, t.elapsed().as_secs_f64() * 1000.0);
     }
 
     /// Свет и туман погоды на время суток (`WeatherManager`): цвета, солнце, тени, туман, облака,
@@ -3868,48 +3955,57 @@ impl Renderer {
 
     /// Модель и скин — в кэш подвижных (с диска читается один раз).
     fn cached(&mut self, game: &Game, key: &ModelKey) -> Option<()> {
-        let (model_id, skin, cfg) = (key.0.as_str(), key.1, key.2);
-        if !self.dynamic_cache.contains_key(key) {
-            if !self.dynamic_parts.contains_key(model_id) {
-                let file = game.model_file(model_id)?;
-                // Скорость анимаций подлодок правится (`submarine_clip_speed`): её модель не берём из общего кэша.
-                let model = if is_submarine_model(game, model_id) {
-                    let mut owned = gam::Model::load(&file).ok()?;
-                    submarine_clip_speed(game, model_id, &mut owned);
-                    std::sync::Arc::new(owned)
-                } else {
-                    match loader::take_model(&file) {
-                        Some(m) => std::sync::Arc::new(m.ok()?),
-                        None => gam::Model::shared(&file).ok()?,
-                    }
-                };
-                let parts = DynamicParts { model, skins: HashMap::new(), buffers: Vec::new() };
-                self.dynamic_parts.insert(model_id.to_string(), parts);
-            }
-            let parts = self.dynamic_parts.get_mut(model_id)?;
-            let model = parts.model.clone();
-            let skin = if skin == SKIN_WRECK { game.wreck_skin(model_id, model.skins.len()) } else { skin };
-            let factory = MaterialFactory {
-                grass: &self.grass_press,
-                device: &self.device,
-                queue: &self.queue,
-                game,
-                layout: &self.material_layout,
-                repeat: &self.repeat_sampler,
-                clamp: &self.clamp_sampler,
-                textures: &self.textures,
-                logos: self.logos.as_deref(),
-            };
-            if !parts.skins.contains_key(&skin) {
-                let built = factory.skin_materials(&model, skin, Shading::Lit, &mut self.stats)?;
-                parts.skins.insert(skin, built);
-            }
-            let (materials, logo) = parts.skins[&skin].clone();
-            let meshes = factory.cfg_meshes(&model, cfg, &materials, logo, &mut parts.buffers);
-            let radius = model_radius(&model);
-            self.dynamic_cache.insert(key.clone(), (meshes, materials, radius, model));
+        let Self { device, queue, grass_press, material_layout, repeat_sampler, clamp_sampler, textures, logos, dynamic_cache, dynamic_parts, stats, .. } = self;
+        build_cached_model(game, key, device, queue, grass_press, material_layout, repeat_sampler, clamp_sampler, textures, logos.as_deref(), dynamic_cache, dynamic_parts, stats)
+    }
+
+    /// Параллельная сборка кэша моделей (`dynamic_cache`/`dynamic_parts`) из списка имён: модели независимы,
+    /// у каждого потока свои карты и `Stats`, после join результаты вливаются в кэш рендера.
+    fn preload_models(&mut self, game: &Game, models: &[String]) {
+        let todo: Vec<ModelKey> = models.iter().map(|m| (m.to_ascii_lowercase(), 0, 0)).filter(|k| !self.dynamic_cache.contains_key(k)).collect();
+        if todo.is_empty() {
+            return;
         }
-        Some(())
+        let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).clamp(1, 8).min(todo.len());
+        if threads <= 1 {
+            for key in &todo {
+                let _ = self.cached(game, key);
+            }
+            return;
+        }
+        let chunk = todo.len().div_ceil(threads);
+        let Self { device, queue, grass_press, material_layout, repeat_sampler, clamp_sampler, textures, logos, .. } = self;
+        let (device, queue, grass_press, material_layout, repeat_sampler, clamp_sampler, textures) =
+            (&*device, &*queue, &*grass_press, &*material_layout, &*repeat_sampler, &*clamp_sampler, &*textures);
+        let logo_model = logos.as_deref();
+        type Cached = (Vec<MeshGpu>, Vec<MaterialGpu>, f32, std::sync::Arc<gam::Model>);
+        let results: Vec<(HashMap<ModelKey, Cached>, HashMap<String, DynamicParts>, Stats)> = std::thread::scope(|scope| {
+            let handles: Vec<_> = todo
+                .chunks(chunk)
+                .map(|part| {
+                    scope.spawn(move || {
+                        let mut cache: HashMap<ModelKey, Cached> = HashMap::new();
+                        let mut parts: HashMap<String, DynamicParts> = HashMap::new();
+                        let mut lstats = Stats { models: 0, instances: 0, road_triangles: 0, grass: 0, textures: 0, missing_textures: Vec::new(), failed_models: Vec::new() };
+                        for key in part {
+                            let _ = build_cached_model(game, key, device, queue, grass_press, material_layout, repeat_sampler, clamp_sampler, textures, logo_model, &mut cache, &mut parts, &mut lstats);
+                        }
+                        (cache, parts, lstats)
+                    })
+                })
+                .collect();
+            handles.into_iter().map(|h| h.join().unwrap_or_else(|_| std::panic::resume_unwind(Box::new("поток моделей частиц")))).collect()
+        });
+        for (cache, parts, lstats) in results {
+            for (k, v) in cache {
+                self.dynamic_cache.entry(k).or_insert(v);
+            }
+            for (k, v) in parts {
+                self.dynamic_parts.entry(k).or_insert(v);
+            }
+            self.stats.missing_textures.extend(lstats.missing_textures);
+            self.stats.failed_models.extend(lstats.failed_models);
+        }
     }
 
     /// Действие подвижной (`PhysicBody::SetNodeAction`): без `restart` уже играющее (и не вставшее на последнем

@@ -1924,8 +1924,8 @@ impl App {
         let settings = self.settings.take().unwrap_or_else(|| settings::Settings::load(&self.game));
         let (width, height) = if self.args.size_set { self.args.size } else { (settings.width, settings.height) };
         let attrs = Window::default_attributes().with_title(format!("{NAME} — {}", self.level.name)).with_inner_size(winit::dpi::PhysicalSize::new(width, height));
-        // Иконка окна из `ferrum-machina.ico` на всех ОС (на Windows ещё и ресурс exe).
-        let attrs = attrs.with_window_icon(window_icon());
+        // Иконка окна из `ferrum-machina.ico` на десктопных ОС (на Android значка окна нет — не тратим разбор ICO).
+        let attrs = if cfg!(target_os = "android") { attrs } else { attrs.with_window_icon(window_icon()) };
         let window = Arc::new(event_loop.create_window(attrs)?);
         if settings.fullscreen && !self.args.size_set {
             window.set_fullscreen(Some(fullscreen_mode(&window, width, height)));
@@ -1934,16 +1934,19 @@ impl App {
         window.set_cursor_visible(false);
         // Шрифты Windows — растром под экран (#96), до сборки меню и интерфейса езды.
         ui::text::set_screen_height(height);
-        let instance = graphics_instance();
-        let surface = instance.create_surface(window.clone())?;
-        // Меню (главный поток), звук и устройство Vulkan (соседние потоки) готовятся одновременно: они друг от
-        // друга не зависят, а вместе на эмуляторе/телефоне занимают ~0,5 с холодного старта.
+        // Меню (главный поток), звук и Vulkan (соседние потоки) готовятся одновременно: они друг от друга не
+        // зависят. Создание Vulkan-инстанса и поверхности тоже ушло в поток видеокарты — на Poco это ~0,1 с,
+        // которые раньше последовательно тратились на главном потоке до старта остальных потоков.
         let (mut menu, audio, gpu) = std::thread::scope(|scope| {
             let game = &self.game;
             let bindings = self.bindings.clone();
-            let h_gpu = scope.spawn(|| pollster::block_on(render::create_device(&instance, Some(&surface))));
-            // Звук готовится в своём потоке одновременно с меню и Vulkan: разбор звуковых XML/библиотек
-            // (`Audio::new`) идёт параллельно, а сам поток вывода открывается фоном (`Sound::from_data`).
+            let surface_window = window.clone();
+            let h_gpu = scope.spawn(move || -> anyhow::Result<_> {
+                let instance = graphics_instance();
+                let surface = instance.create_surface(surface_window)?;
+                let (adapter, device, queue) = pollster::block_on(render::create_device(&instance, Some(&surface)))?;
+                Ok((instance, surface, adapter, device, queue))
+            });
             let audio_settings = settings.clone();
             let h_audio = scope.spawn(move || audio::Audio::new(game, &audio_settings));
             let menu = ui::menu::Menu::new(game, settings, bindings);
@@ -1951,7 +1954,7 @@ impl App {
             let gpu = h_gpu.join().unwrap_or_else(|_| std::panic::resume_unwind(Box::new("поток видеокарты")));
             (menu, audio, gpu)
         });
-        let (adapter, device, queue) = gpu?;
+        let (instance, surface, adapter, device, queue) = gpu?;
         render::init_pipeline_cache(&device, &adapter, &self.game.root);
         let mut modes: Vec<(u32, u32)> = window.current_monitor().map(|m| m.video_modes().map(|v| (v.size().width, v.size().height)).collect()).unwrap_or_default();
         modes.sort();
@@ -2104,7 +2107,8 @@ impl App {
 /// Устройство, текстуры, мир и меню не пересоздаются.
 fn restore_window(event_loop: &ActiveEventLoop, state: &mut State, title: String, fullscreen: bool) -> Result<()> {
     let (w, h) = (state.config.width.max(1), state.config.height.max(1));
-    let attrs = Window::default_attributes().with_title(title).with_inner_size(winit::dpi::PhysicalSize::new(w, h)).with_window_icon(window_icon());
+    let attrs = Window::default_attributes().with_title(title).with_inner_size(winit::dpi::PhysicalSize::new(w, h));
+    let attrs = if cfg!(target_os = "android") { attrs } else { attrs.with_window_icon(window_icon()) };
     let window = Arc::new(event_loop.create_window(attrs)?);
     if fullscreen {
         window.set_fullscreen(Some(fullscreen_mode(&window, w, h)));
