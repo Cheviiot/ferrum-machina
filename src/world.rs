@@ -899,11 +899,13 @@ impl World {
     fn collect(&mut self, game: &Game, node: &xml::Element, parent: Option<i32>) {
         for obj in node.children_named("Object") {
             let prototype = obj.attr("Prototype").unwrap_or("").to_string();
+            // `Runtime` читают полтора десятка ветвей ниже — ищем ребёнка один раз, а не на каждую.
+            let runtime = obj.child("Runtime");
             // Триггер в сцене бывает только в сейве (`Trigger::SaveToXML`): сам триггер — из
             // `triggers.xml` карты, из сейва — его ход и переменные.
             // Следы машины — не объект реестра у движка: записи уходят бою (`Drive` кладёт их машине).
             if prototype.eq_ignore_ascii_case("someRecollection") {
-                let rt = obj.child("Runtime");
+                let rt = runtime;
                 let vehicle = rt.and_then(|r| r.attr("VehicleId")).and_then(|v| v.trim().parse().ok()).unwrap_or(-1);
                 let items = rt
                     .and_then(|r| r.child("Items"))
@@ -967,7 +969,7 @@ impl World {
                     self.passages.insert(id, a.to_string());
                 }
             }
-            let flag = |a: &str| obj.attr(a).map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true"));
+            let flag = |a: &str| obj.attr(a).map(|v| { let v = v.trim(); v == "1" || v.eq_ignore_ascii_case("true") });
             if flag("PassageActive") == Some(false) {
                 self.passage_off.insert(id);
             }
@@ -977,7 +979,7 @@ impl World {
             if flag("IsRuined") == Some(true) {
                 self.ruined.insert(id);
             }
-            if let Some(rt) = obj.child("Runtime").filter(|_| !self.entities[id as usize].name.is_empty()) {
+            if let Some(rt) = runtime.filter(|_| !self.entities[id as usize].name.is_empty()) {
                 let n = rt.attr("ConnectedRopesNum").and_then(|v| v.trim().parse::<usize>().ok()).unwrap_or(0);
                 let ropes: Vec<i32> = (0..n).filter_map(|i| rt.attr(&format!("ConnectedRope_{i}")).and_then(|v| v.trim().parse().ok())).collect();
                 if !ropes.is_empty() {
@@ -987,18 +989,18 @@ impl World {
             }
             // `Location::LoadRuntimeValues`: кто был внутри (`InsideId`) — им заново не въезжать.
             if kind == Kind::Location {
-                if let Some(rt) = obj.child("Runtime") {
+                if let Some(rt) = runtime {
                     self.saved_inside.extend(rt.children_named("InsideId").filter_map(|i| i.attr("Id")?.trim().parse().ok()).map(|o| (id, o)));
                 }
             }
             if kind == Kind::Chest {
-                if let Some(l) = obj.child("Runtime").and_then(|r| r.attr_f32("ChestLifeTime")) {
+                if let Some(l) = runtime.and_then(|r| r.attr_f32("ChestLifeTime")) {
                     self.chest_life.insert(id, l);
                 }
             }
             if kind == Kind::Player && self.player.is_none() {
                 self.player = Some(id);
-                if let Some(n) = obj.child("Runtime").and_then(|r| r.attr("NumVehicleWithoutName")).and_then(|v| v.trim().parse().ok()) {
+                if let Some(n) = runtime.and_then(|r| r.attr("NumVehicleWithoutName")).and_then(|v| v.trim().parse().ok()) {
                     self.vehicles_without_name = n;
                 }
             }
@@ -1010,32 +1012,32 @@ impl World {
                 self.load_counters(game, obj, id);
             }
             if self.entities[id as usize].class == "NPCMotionController" {
-                self.controllers.insert(id, crate::companions::Controller::from_runtime(obj.child("Runtime")));
+                self.controllers.insert(id, crate::companions::Controller::from_runtime(runtime));
             }
             // Крейсерская скорость (`CruisingSpeed` хода). `MaxSpeed`/`MaxTorque` узла `CABIN` читает `load_saved`:
             // там известно, чьи части — объекты реестра (у них эти атрибуты — обычные свойства части, `load_props`).
             if matches!(self.entities[id as usize].kind, Kind::Vehicle(_)) {
-                if let Some(cruising) = obj.child("Runtime").and_then(|r| r.attr_f32("CruisingSpeed")) {
+                if let Some(cruising) = runtime.and_then(|r| r.attr_f32("CruisingSpeed")) {
                     self.speeds.entry(id).or_default().cruising = Some(cruising);
                 }
             }
-            if obj.child("Runtime").and_then(|r| r.attr("CanBeDistractedFromMoving")).is_some_and(|v| matches!(v.trim(), "1" | "true")) {
+            if runtime.and_then(|r| r.attr("CanBeDistractedFromMoving")).is_some_and(|v| matches!(v.trim(), "1" | "true")) {
                 self.distractable.insert(id);
             }
-            if obj.child("Runtime").and_then(|r| r.attr("ImmortalMode")).is_some_and(|v| matches!(v.trim(), "1" | "true")) {
+            if runtime.and_then(|r| r.attr("ImmortalMode")).is_some_and(|v| matches!(v.trim(), "1" | "true")) {
                 self.immortal.insert(id);
             }
             self.src.insert(id, crate::save::strip(obj));
-            if let Some(rt) = obj.child("Runtime").filter(|_| self.walkers.contains_key(&id)) {
+            if let Some(rt) = runtime.filter(|_| self.walkers.contains_key(&id)) {
                 self.saved_walkers.insert(id, rt.clone());
             }
             if let Some(ai) = obj.child("AI") {
                 self.saved_ais.insert(id, ai.clone());
             }
-            if crate::script::is_team(&self.entities[id as usize].class) && obj.child("Runtime").and_then(|r| r.attr("Frozen")).is_some_and(|v| matches!(v.trim(), "1" | "true")) {
+            if crate::script::is_team(&self.entities[id as usize].class) && runtime.and_then(|r| r.attr("Frozen")).is_some_and(|v| matches!(v.trim(), "1" | "true")) {
                 self.frozen_teams.insert(id);
             }
-            if crate::script::is_team(&self.entities[id as usize].class) && (obj.child("Runtime").is_some() || obj.child("Path").is_some()) {
+            if crate::script::is_team(&self.entities[id as usize].class) && (runtime.is_some() || obj.child("Path").is_some()) {
                 let mut t = obj.clone();
                 t.children.retain(|c| c.name != "Object");
                 self.saved_teams.insert(id, t);
@@ -1045,19 +1047,19 @@ impl World {
                 let e = &mut self.entities[id as usize];
                 let max = game.prototype_f32(&e.prototype, "MaxHealth").unwrap_or(100.0).max(0.0);
                 let dead = obj.attr("Flags").and_then(|f| f.trim().parse::<u32>().ok()).is_some_and(|f| f & 8 != 0);
-                let health = if dead { 0.0 } else { obj.child("Runtime").and_then(|r| r.attr_f32("Health")).unwrap_or(max).clamp(0.0, max) };
+                let health = if dead { 0.0 } else { runtime.and_then(|r| r.attr_f32("Health")).unwrap_or(max).clamp(0.0, max) };
                 e.health = Some((health, max));
                 e.alive = health > 0.0;
             }
             let class = self.entities[id as usize].class.as_str();
             // Ход боссов и их подчинённых (груз крана, станции и дроны тарелки) и кукол.
-            if (crate::script::is_boss(class) || matches!(class, "BossMetalArmLoad" | "Boss04Station" | "Boss04Drone" | "JointedObj" | "CompositeObj")) && (obj.child("Runtime").is_some() || obj.child("Parts").is_some_and(|p| !p.children.is_empty())) {
+            if (crate::script::is_boss(class) || matches!(class, "BossMetalArmLoad" | "Boss04Station" | "Boss04Drone" | "JointedObj" | "CompositeObj")) && (runtime.is_some() || obj.child("Parts").is_some_and(|p| !p.children.is_empty())) {
                 let mut b = obj.clone();
                 b.children.retain(|c| c.name == "Runtime" || c.name == "Parts");
                 self.saved_bosses.insert(id, b);
             }
             self.load_saved(game, obj, id);
-            if obj.attr("OpenGateToPlayer").is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "false")) {
+            if obj.attr("OpenGateToPlayer").is_some_and(|v| { let v = v.trim(); v == "0" || v.eq_ignore_ascii_case("false") }) {
                 self.closed_gates.insert(id);
             }
             if dq {
