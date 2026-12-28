@@ -92,7 +92,7 @@ impl Ocean {
                 module: &module,
                 entry_point: Some(entry),
                 compilation_options: Default::default(),
-                cache: None,
+                cache: crate::render::pipeline_cache_ref(),
             })
         };
         let buffer = |label, size: u64, usage| {

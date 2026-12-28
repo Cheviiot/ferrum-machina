@@ -759,6 +759,7 @@ fn shot(args: &Args, game: &Game, mut level: Level, path: &std::path::Path, mut 
     let format = wgpu::TextureFormat::Rgba8Unorm;
     let instance = graphics_instance();
     let (adapter, device, queue) = pollster::block_on(render::create_device(&instance, None))?;
+    render::init_pipeline_cache(&device, &adapter, &game.root);
     let started = Instant::now();
     if let Some(g) = &args.gfx {
         settings.graphics.apply_str(g);
@@ -1947,6 +1948,7 @@ impl App {
             (menu, audio, gpu)
         });
         let (adapter, device, queue) = gpu?;
+        render::init_pipeline_cache(&device, &adapter, &self.game.root);
         let mut modes: Vec<(u32, u32)> = window.current_monitor().map(|m| m.video_modes().map(|v| (v.size().width, v.size().height)).collect()).unwrap_or_default();
         modes.sort();
         modes.dedup();

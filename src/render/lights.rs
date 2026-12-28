@@ -490,7 +490,7 @@ impl LightPass {
             }),
             multisample: Default::default(),
             multiview: None,
-            cache: None,
+            cache: crate::render::pipeline_cache_ref(),
         });
         let blit = crate::render::cached_shader_module(device, (BLIT).to_string());
         let copy_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -509,7 +509,7 @@ impl LightPass {
                 depth_stencil: Some(wgpu::DepthStencilState { format: DEPTH_FORMAT, depth_write_enabled: true, depth_compare: wgpu::CompareFunction::Always, stencil: Default::default(), bias: Default::default() }),
                 multisample: Default::default(),
                 multiview: None,
-                cache: None,
+                cache: crate::render::pipeline_cache_ref(),
             })
         };
         let clear_pipeline = blit_pipeline("clear", &[]);

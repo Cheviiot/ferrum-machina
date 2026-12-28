@@ -90,7 +90,7 @@ impl MotionBlur {
             }),
             multisample: MultisampleState { count: samples, ..Default::default() },
             multiview: None,
-            cache: None,
+            cache: crate::render::pipeline_cache_ref(),
         }));
         let layout_entry = |binding, ty| BindGroupLayoutEntry { binding, visibility: ShaderStages::FRAGMENT, ty, count: None };
         let tex = |binding, sample_type, multisampled| {
@@ -145,7 +145,7 @@ impl MotionBlur {
             depth_stencil: None,
             multisample: MultisampleState { count: samples, ..Default::default() },
             multiview: None,
-            cache: None,
+            cache: crate::render::pipeline_cache_ref(),
         });
         Self { scene, mask, mask_msaa, mask_pipelines, mask_bundle: Default::default(), pipeline, bind, params, samples, mask_format }
     }

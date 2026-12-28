@@ -61,7 +61,7 @@ impl GameBloom {
                 module: &fragment, entry_point: None, compilation_options: Default::default(),
                 targets: &[Some(ColorTargetState { format, blend: None, write_mask: ColorWrites::ALL })],
             }),
-            primitive: Default::default(), depth_stencil: None, multisample: Default::default(), multiview: None, cache: None,
+            primitive: Default::default(), depth_stencil: None, multisample: Default::default(), multiview: None, cache: crate::render::pipeline_cache_ref(),
         });
         if let Some(error) = pollster::block_on(device.pop_error_scope()) {
             anyhow::bail!("{error}");

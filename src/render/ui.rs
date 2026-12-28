@@ -158,7 +158,7 @@ impl UiPass {
             depth_stencil: None,
             multisample: wgpu::MultisampleState::default(),
             multiview: None,
-            cache: None,
+            cache: crate::render::pipeline_cache_ref(),
         });
         // Текстуры интерфейса растягиваются линейно. Повтор (`TM_WRAP` 3) нужен только спрайтам, чьи координаты текстуры
         // выходят за 0…1 (полосы с повтором): у остальных линейная выборка на краю подмешивала бы противоположный край

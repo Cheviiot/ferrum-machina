@@ -136,7 +136,7 @@ impl ContourPass {
             depth_stencil: None,
             multisample: wgpu::MultisampleState::default(),
             multiview: None,
-            cache: None,
+            cache: crate::render::pipeline_cache_ref(),
         });
         // Кайма: без отсечения граней (`M3DCULL_NONE`), с тестом глубины кадра, глубину не пишет, смешивание по альфе.
         let outline_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -159,7 +159,7 @@ impl ContourPass {
             }),
             multisample: wgpu::MultisampleState { count: samples, ..Default::default() },
             multiview: None,
-            cache: None,
+            cache: crate::render::pipeline_cache_ref(),
         });
         let params = std::array::from_fn(|_| {
             device.create_buffer(&wgpu::BufferDescriptor {

@@ -141,7 +141,7 @@ impl Refraction {
             depth_stencil: None,
             multisample: Default::default(),
             multiview: None,
-            cache: None,
+            cache: crate::render::pipeline_cache_ref(),
         });
         let params = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("преломление"),

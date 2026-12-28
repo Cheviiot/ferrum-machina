@@ -384,7 +384,7 @@ impl ParticlePass {
                 }),
                 multisample: wgpu::MultisampleState { count: samples, ..Default::default() },
                 multiview: None,
-                cache: None,
+                cache: crate::render::pipeline_cache_ref(),
             })
         };
         BLENDS.into_iter().map(|b| [make(b, false), make(b, true)]).collect()

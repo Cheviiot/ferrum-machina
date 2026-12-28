@@ -231,7 +231,7 @@ impl RipplePass {
                 depth_stencil: None,
                 multisample: Default::default(),
                 multiview: None,
-                cache: None,
+                cache: crate::render::pipeline_cache_ref(),
             })
         };
         let states = [state_texture(device, FORMAT, "рябь 0"), state_texture(device, FORMAT, "рябь 1")];

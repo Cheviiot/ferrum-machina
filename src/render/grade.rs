@@ -201,7 +201,7 @@ impl GradePass {
             depth_stencil: None,
             multisample: wgpu::MultisampleState::default(),
             multiview: None,
-            cache: None,
+            cache: crate::render::pipeline_cache_ref(),
         });
         // Кадр того же размера, что цель: в серединах точек линейная выборка — точка в точку; FXAA берёт и между ними.
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor { mag_filter: wgpu::FilterMode::Linear, min_filter: wgpu::FilterMode::Linear, ..Default::default() });

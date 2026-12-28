@@ -249,7 +249,7 @@ impl TerrainShadow {
                 module: &module,
                 entry_point: Some(entry_point),
                 compilation_options: Default::default(),
-                cache: None,
+                cache: crate::render::pipeline_cache_ref(),
             })
         };
         let buffer = |size: usize, label| {

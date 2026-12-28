@@ -688,7 +688,7 @@ impl VClouds {
             module: &module,
             entry_point: Some("march"),
             compilation_options: Default::default(),
-            cache: None,
+            cache: crate::render::pipeline_cache_ref(),
         })
     }
 

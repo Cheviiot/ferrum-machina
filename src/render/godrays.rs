@@ -412,7 +412,7 @@ impl GodRays {
                 depth_stencil: None,
                 multisample: Default::default(),
                 multiview: None,
-                cache: None,
+                cache: crate::render::pipeline_cache_ref(),
             })
         };
         let small = wgpu::ColorTargetState { format: FORMAT, blend: None, write_mask: wgpu::ColorWrites::ALL };

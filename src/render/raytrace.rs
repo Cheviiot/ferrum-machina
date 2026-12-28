@@ -213,7 +213,7 @@ impl RayTrace {
             module: &module,
             entry_point: Some("main"),
             compilation_options: Default::default(),
-            cache: None,
+            cache: crate::render::pipeline_cache_ref(),
         });
         let copy_cutout = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
             label: Some("текстуры альфа-теста для лучей"),
@@ -221,7 +221,7 @@ impl RayTrace {
             module: &module,
             entry_point: Some("copy_cutout"),
             compilation_options: Default::default(),
-            cache: None,
+            cache: crate::render::pipeline_cache_ref(),
         });
         let filtering = |mode| {
             device.create_sampler(&wgpu::SamplerDescriptor {

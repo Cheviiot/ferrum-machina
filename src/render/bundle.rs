@@ -168,7 +168,7 @@ mod tests {
             multisample: Default::default(),
             fragment: None,
             multiview: None,
-            cache: None,
+            cache: crate::render::pipeline_cache_ref(),
         });
         let target: Target = (None, wgpu::TextureFormat::Depth32Float, 1);
         let (ranges, moved) = ([0..2, 5..6], [0..2, 5..7]);

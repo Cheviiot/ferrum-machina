@@ -273,7 +273,7 @@ fn entry(binding: u32, ty: wgpu::BindingType) -> wgpu::BindGroupLayoutEntry {
 fn pipeline(device: &wgpu::Device, label: &str, source: String, layout: &wgpu::BindGroupLayout) -> wgpu::ComputePipeline {
     let module = crate::render::cached_shader_module(device, (source).to_string());
     let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some(label), bind_group_layouts: &[layout], push_constant_ranges: &[] });
-    device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: Some(label), layout: Some(&pl), module: &module, entry_point: Some("cs"), compilation_options: Default::default(), cache: None })
+    device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: Some(label), layout: Some(&pl), module: &module, entry_point: Some("cs"), compilation_options: Default::default(), cache: crate::render::pipeline_cache_ref() })
 }
 
 impl AoPass {

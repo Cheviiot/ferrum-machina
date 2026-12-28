@@ -218,7 +218,7 @@ impl SsrPass {
             depth_stencil: None,
             multisample: Default::default(),
             multiview: None,
-            cache: None,
+            cache: crate::render::pipeline_cache_ref(),
         });
         let params = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("ssr"),
@@ -259,7 +259,7 @@ impl SsrPass {
             module: &down_module,
             entry_point: Some("cs"),
             compilation_options: Default::default(),
-            cache: None,
+            cache: crate::render::pipeline_cache_ref(),
         });
         SsrPipelines { down_pipeline, down_layout, pipeline, layout, params }
     }

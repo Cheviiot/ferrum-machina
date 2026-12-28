@@ -423,7 +423,7 @@ impl Froxel {
                 module: &module,
                 entry_point: Some(entry),
                 compilation_options: Default::default(),
-                cache: None,
+                cache: crate::render::pipeline_cache_ref(),
             })
         };
         let inject = pipeline("froxel inject", format!("{}\n{INJECT}{COMMON}", crate::render::wgsl::GLOBALS), "inject", &[globals_layout, &inject_layout]);

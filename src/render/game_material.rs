@@ -119,7 +119,7 @@ impl Program {
             },
             depth_stencil: Some(DepthStencilState { format: super::DEPTH_FORMAT, depth_write_enabled: true,
                 depth_compare: CompareFunction::LessEqual, stencil: Default::default(), bias: Default::default() }),
-            multisample: MultisampleState { count: samples, ..Default::default() }, multiview: None, cache: None,
+            multisample: MultisampleState { count: samples, ..Default::default() }, multiview: None, cache: crate::render::pipeline_cache_ref(),
         });
         let result = match pollster::block_on(device.pop_error_scope()) {
             Some(error) => { eprintln!("игровой материал: {error}"); None }

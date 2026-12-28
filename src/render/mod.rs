@@ -1140,6 +1140,60 @@ pub struct Renderer {
     dynamic_group: HashMap<usize, u32>,
 }
 
+/// Кэш конвейеров Vulkan (`VkPipelineCache`): на Android (Mali/Adreno) драйвер компилирует шейдеры при создании
+/// каждого конвейера, а без сохранённого кэша это повторяется при каждом запуске (на Poco X8 Pro Max — ~10 с в
+/// первом `Renderer::new`). wgpu 24 отдаёт кэш приложению (`PipelineCache`), данные проверяются по драйверу/устройству
+/// (`pipeline_cache_key`) и сохраняются на диск; при следующем запуске компиляция уже готова.
+static PIPELINE_CACHE: std::sync::OnceLock<wgpu::PipelineCache> = std::sync::OnceLock::new();
+static PIPELINE_CACHE_FILE: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+
+/// Кэш конвейеров для дескрипторов `create_render_pipeline`/`create_compute_pipeline` (`cache`).
+pub(crate) fn pipeline_cache_ref() -> Option<&'static wgpu::PipelineCache> {
+    PIPELINE_CACHE.get()
+}
+
+/// Завести кэш конвейеров устройства (один раз на процесс) в `root/shader_cache/<версия>/<ключ>.bin`.
+pub fn init_pipeline_cache(device: &wgpu::Device, adapter: &wgpu::Adapter, root: &std::path::Path) {
+    if PIPELINE_CACHE.get().is_some() || !device.features().contains(wgpu::Features::PIPELINE_CACHE) {
+        return;
+    }
+    let Some(key) = wgpu::util::pipeline_cache_key(&adapter.get_info()) else { return };
+    let version = crate::RELEASE.rsplit(' ').next().unwrap_or("cache").replace('.', "_");
+    let path = root.join("shader_cache").join(version).join(format!("{key}.bin"));
+    let data = std::fs::read(&path).ok();
+    let make = |data: Option<&[u8]>| unsafe {
+        device.create_pipeline_cache(&wgpu::PipelineCacheDescriptor { label: Some("pipeline cache"), data, fallback: true })
+    };
+    let cache = if data.is_some() {
+        // Битый или неполный файл кэша не должен ронять запуск: ошибку проверки ловим областью ошибок и
+        // начинаем с пустого кэша.
+        device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let cache = make(data.as_deref());
+        if pollster::block_on(device.pop_error_scope()).is_none() { cache } else { make(None) }
+    } else {
+        make(None)
+    };
+    let _ = PIPELINE_CACHE_FILE.set(path);
+    let _ = PIPELINE_CACHE.set(cache);
+}
+
+/// Сохранить кэш конвейеров на диск: временный файл + переименование (обрыв записи не портит прошлый кэш).
+pub fn save_pipeline_cache() {
+    let (Some(cache), Some(path)) = (PIPELINE_CACHE.get(), PIPELINE_CACHE_FILE.get()) else { return };
+    let Some(data) = cache.get_data() else { return };
+    if data.is_empty() {
+        return;
+    }
+    let Some(dir) = path.parent() else { return };
+    if std::fs::create_dir_all(dir).is_err() {
+        return;
+    }
+    let tmp = path.with_extension(format!("tmp{}", std::process::id()));
+    if std::fs::write(&tmp, &data).is_ok() {
+        let _ = std::fs::rename(&tmp, path);
+    }
+}
+
 /// Устройство с поддержкой сжатых текстур; `surface` — если рисуем в окно.
 pub async fn create_device(instance: &wgpu::Instance, surface: Option<&wgpu::Surface<'_>>) -> Result<(wgpu::Adapter, wgpu::Device, wgpu::Queue)> {
     let adapter = instance
@@ -1159,6 +1213,10 @@ pub async fn create_device(instance: &wgpu::Instance, surface: Option<&wgpu::Sur
         | (supported & wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES);
     if supported.contains(wgpu::Features::TEXTURE_COMPRESSION_BC) && std::env::var_os("EXM_NO_BC").is_none() {
         required_features |= wgpu::Features::TEXTURE_COMPRESSION_BC;
+    }
+    // Кэш конвейеров Vulkan (`init_pipeline_cache`): без него Mali/Adreno компилируют шейдеры при каждом запуске.
+    if supported.contains(wgpu::Features::PIPELINE_CACHE) {
+        required_features |= wgpu::Features::PIPELINE_CACHE;
     }
     // Трассировка отражений (№209) — если адаптер умеет лучи (wgpu 24: Vulkan).
     if supported.contains(raytrace::FEATURES) {
@@ -1859,7 +1917,7 @@ fn pipeline(device: &wgpu::Device, format: wgpu::TextureFormat, samples: u32, sp
         }),
         multisample: wgpu::MultisampleState { count: samples, alpha_to_coverage_enabled: a2c && spec.model_shader != ModelShader::Opaque, ..Default::default() },
         multiview: None,
-        cache: None,
+        cache: crate::render::pipeline_cache_ref(),
     })
 }
 
@@ -2522,7 +2580,7 @@ impl Renderer {
                     }),
                     multisample: Default::default(),
                     multiview: None,
-                    cache: None,
+                    cache: crate::render::pipeline_cache_ref(),
                 });
                 // Непрозрачные (№146) — только глубина: без фрагментного шейдера и без материала — ни выборки текстуры на
                 // видеокарте, ни смены группы материала на каждый меш у процессора.
@@ -2542,7 +2600,7 @@ impl Renderer {
                     }),
                     multisample: Default::default(),
                     multiview: None,
-                    cache: None,
+                    cache: crate::render::pipeline_cache_ref(),
                 });
                 ShadowPipelines { pipeline: pipeline("shadow", "vs_mat"), thin: pipeline("shadow thin", "vs_thin"), depth }
             });
@@ -3078,6 +3136,7 @@ impl Renderer {
             queue,
         };
         renderer.preload(game);
+        save_pipeline_cache();
         Ok(renderer)
     }
 
