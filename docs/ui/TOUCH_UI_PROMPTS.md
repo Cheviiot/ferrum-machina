@@ -1,9 +1,10 @@
 # Экранные кнопки в стиле HUD Ex Machina: промпты v2 (круглые и квадратные, верхний бар)
 
-> **Статус:** v2 сгенерированы и встроены (задача 622): 23 PNG в `assets/ui/touch/` получены встроенным
-> `image_gen` Codex по этим промптам и HUD-референсу (контактные листы `target/local/touch_v2_round_contact.png`
-> и `target/local/touch_v2_square_contact.png`; папка генерации `assets/ui/touch_v2/` в `.gitignore`).
-> Круглые кнопки и стик заменили v1; квадратные `btn_*_sq` — служебные КУЗОВ/КАРТА/МЕНЮ. `src/touch.rs`:
+> **Статус:** v2 сгенерированы (Codex сгенерировал 23 PNG, контактные листы
+> `target/local/touch_v2_round_contact.png` и `target/local/touch_v2_square_contact.png`) и встроены (задача 622):
+> в `assets/ui/touch/` лежит рабочий набор из 17 PNG (круглые варианты служебных КУЗОВ/КАРТА/МЕНЮ не используются —
+> удалены при уборке; исходная папка генерации `assets/ui/touch_v2/` удалена). Круглые кнопки действий и стик
+> заменили v1; квадратные `btn_*_sq` — служебные КУЗОВ/КАРТА/МЕНЮ. `src/touch.rs`:
 > квадратные плиты стоят плотным рядком почти у верхней кромки в правом крыле верхнего бара (между центральной
 > панелью и спидометром), круглые кнопки действий — как приборы внизу, стик — слева внизу.
 
@@ -178,21 +179,14 @@ text, no letters, no numbers, no watermark.
 ## 9. Куда класть файлы и как встраиваем
 
 ```
-assets/ui/touch/
-  btn_fire.png, btn_fire_active.png                 # круглые (v2)
+assets/ui/touch/                                   # 17 PNG (рабочий набор)
+  btn_fire.png, btn_fire_active.png                # круглые действия (v2)
   btn_horn.png, btn_horn_active.png
   btn_handbrake.png, btn_handbrake_active.png
   btn_camera.png, btn_camera_active.png
-  btn_inventory.png, btn_inventory_active.png
-  btn_map.png, btn_map_active.png
-  btn_menu.png, btn_menu_active.png
-  btn_inventory_sq.png, btn_inventory_sq_active.png # квадратные для верхнего бара (v2)
+  btn_inventory_sq.png, btn_inventory_sq_active.png # квадратные плиты верхнего бара (v2)
   btn_map_sq.png, btn_map_sq_active.png
   btn_menu_sq.png, btn_menu_sq_active.png
-  btn_fire_sq.png, btn_fire_sq_active.png           # опционально — квадратные на все действия
-  btn_horn_sq.png, btn_horn_sq_active.png
-  btn_handbrake_sq.png, btn_handbrake_sq_active.png
-  btn_camera_sq.png, btn_camera_sq_active.png
   stick_base.png, stick_knob.png, stick_knob_active.png
 ```
 

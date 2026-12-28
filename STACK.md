@@ -26,7 +26,7 @@
 | Звук | `cpal 0.15` (ALSA / WASAPI / CoreAudio / AAudio через `oboe`) + `lewton` (Vorbis) | ALSA | WASAPI | CoreAudio | AAudio/Oboe |
 | Шрифты | `fontdb` (системные шрифты) + `ab_glyph`; на Linux сначала `fc-match` | да | да | да | `/system/fonts` (Roboto/Noto) + алиасы |
 | Ввод | `winit` клавиатура/мышь; на Android/тачскринах — `src/touch.rs` (касание → мышь в меню; стик и кнопки в езде) | да | да | да | да (тач) |
-| Графика кнопок тача | свои спрайты `assets/ui/touch/*.png` (23 PNG v2: 7 круглых кнопок + 7 активных, 3 квадратных плиты верхнего бара + 3 активных, стик 3; сгенерированы встроенным `image_gen` Codex по HUD-референсу и `docs/ui/TOUCH_UI_PROMPTS.md`): `build.rs` встраивает их (`TOUCH_ASSETS`), `src/touch.rs` рисует кнопки/стик и активные состояния; без файлов — процедурные кружки | да | да | да | да |
+| Графика кнопок тача | свои спрайты `assets/ui/touch/*.png` (17 PNG v2: 4 круглые кнопки действий + 4 активных, 3 квадратные плиты верхнего бара + 3 активных, стик 3; сгенерированы встроенным `image_gen` Codex по HUD-референсу и `docs/ui/TOUCH_UI_PROMPTS.md`): `build.rs` встраивает их (`TOUCH_ASSETS`), `src/touch.rs` лениво декодирует и рисует кнопки/стик и активные состояния; без файлов — процедурные кружки | да | да | да | да |
 | Буфер обмена | `arboard 3` (десктоп), JNI `ClipboardManager` (Android) | X11/XWayland | Win32 | AppKit | JNI `ClipboardManager` |
 | Шейдеры данных игры (DX9) | MojoShader (C, `cc` везде) + `naga`; `.fx` — `libvkd3d-shader` через `dlopen` | `.so.1` | `vkd3d-shader.dll` | `.dylib` | `libvkd3d-shader.so` в APK (опц.) |
 | Блум | свой `ps_1_1`-ассемблер + MojoShader/Naga | да | да | да | да |
@@ -92,8 +92,8 @@ gradle -p android assembleDebug
   - Проверено на эмуляторе Android 16: чистая установка `adb uninstall` + `install -r`, OBB удалён,
     распаковка 0 пропусков, HD-меню, «Новый профиль» → «Создать», «Новая игра» → `r1m1` (~7,6 с), HD-HUD,
     стик/кнопки/обзор камеры; APK 872 МБ (debug-подпись, `sha256 0bcfb534…`), сохранён как
-    `target/local/ferrum-machina-android-{release,full}.apk` (827,9 МБ, `sha256 4cf9827d…`, debug-ключ; внутри
-    репозитория, `target/` в `.gitignore`; копия — umbrel `/Home/Downloads/ferrum-machina-android-release.apk`). В APK входят
+    `target/local/ferrum-machina-android-release.apk` (825,6 МБ, `sha256 d302f6b2…`, debug-ключ; внутри репозитория, `target/` в `.gitignore`;
+    копия — umbrel `/Home/Downloads/ferrum-machina-android-release.apk`). В APK входят
     лицензионные данные игры и ComRem — только для личного использования, не для публикации.
   - **Видеокарты без сжатых текстур BC (Adreno/Mali на реальных телефонах):** `render::create_device` больше не
     требует `TEXTURE_COMPRESSION_BC` (раньше `request_device` падал на телефоне — «не запускается» на Poco X8 Pro
@@ -109,7 +109,7 @@ gradle -p android assembleDebug
     GRADLE_USER_HOME=target/local/gradle-home target/local/android-build-tools/gradle-8.9/bin/gradle -p android
     assembleDebug -PgameAssetsDir=target/local/android-assets`.
   - Все рабочие артефакты (данные игры/ComRem, NDK, assets, тулзы, APK) держим в `target/local/`, а не в
-    родительских папках: `target/local/{hta-test,hta-comrem,android-ndk,android-assets,android-build-tools,gradle-home,comrem-dl,ferrum-machina-android-full.apk}`.
+    родительских папках: `target/local/{hta-test,hta-comrem,android-ndk,android-assets,android-build-tools,gradle-home,comrem-dl,ferrum-machina-android-release.apk}`.
 - **Скорость загрузки (эмулятор Android 16, ARM-трансляция; до → после):** распаковка данных 7972 файла/1,12 ГБ —
   ~6–7 с → **1,8–2,6 с** (`copy_bundled_game`, 8 потоков); кэш модулей WGSL на устройство `cached_shader_module` (разбор Naga
   вне блокировки); `Renderer::for_level` переносит из старого рендера всё, что не зависит от карты: `UiPass`, проходы и

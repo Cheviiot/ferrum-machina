@@ -9,35 +9,42 @@
 use crate::input::Impulses;
 use crate::ui::text;
 use crate::ui::{Rect, Sprite};
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::OnceLock;
 
 include!(concat!(env!("OUT_DIR"), "/touch_assets.rs"));
 
-/// Зарегистрированные спрайты из `assets/ui/touch/*.png` (имена без расширения). Пусто — рисуем
-/// процедурные кружки-заглушки.
-static ASSETS: OnceLock<HashSet<String>> = OnceLock::new();
-
+/// Зарегистрированные спрайты из `assets/ui/touch/*.png` (имя → удалось ли декодировать). Декодируем лениво,
+/// только запрошенные в кадре: активные варианты и неиспользуемые спрайты не тратят CPU/память зря.
+/// `None`/ошибка — рисуем процедурный кружок-заглушку.
 fn asset_texture(name: &str) -> Option<PathBuf> {
-    let loaded = ASSETS.get_or_init(|| {
-        let mut set = HashSet::new();
-        for &(name, bytes) in TOUCH_ASSETS {
-            match image::load_from_memory_with_format(bytes, image::ImageFormat::Png) {
-                Ok(image) => {
-                    let rgba = image.to_rgba8();
-                    let (w, h) = rgba.dimensions();
-                    let texture = crate::formats::dds::Texture::from_rgba(w, h, rgba.into_raw());
-                    let path = PathBuf::from(format!("mem:touch/{name}"));
-                    crate::render::ui::register_memory_texture(path, texture);
-                    set.insert(name.to_string());
-                }
-                Err(error) => eprintln!("touch: {name}.png: {error}"),
-            }
+    static CACHE: OnceLock<std::sync::Mutex<HashMap<String, bool>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| std::sync::Mutex::new(HashMap::new()));
+    {
+        let map = cache.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(&ok) = map.get(name) {
+            return ok.then(|| PathBuf::from(format!("mem:touch/{name}")));
         }
-        set
-    });
-    loaded.contains(name).then(|| PathBuf::from(format!("mem:touch/{name}")))
+    }
+    let ok = match TOUCH_ASSETS.iter().find(|(n, _)| *n == name) {
+        Some((_, bytes)) => match image::load_from_memory_with_format(bytes, image::ImageFormat::Png) {
+            Ok(image) => {
+                let rgba = image.to_rgba8();
+                let (w, h) = rgba.dimensions();
+                let texture = crate::formats::dds::Texture::from_rgba(w, h, rgba.into_raw());
+                crate::render::ui::register_memory_texture(PathBuf::from(format!("mem:touch/{name}")), texture);
+                true
+            }
+            Err(error) => {
+                eprintln!("touch: {name}.png: {error}");
+                false
+            }
+        },
+        None => false,
+    };
+    cache.lock().unwrap_or_else(|e| e.into_inner()).insert(name.to_string(), ok);
+    ok.then(|| PathBuf::from(format!("mem:touch/{name}")))
 }
 
 /// Перевод пикселей касания-обзора в «отсчёты мыши» (как `DeviceEvent::MouseMotion`): при чувствительности

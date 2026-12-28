@@ -1942,8 +1942,12 @@ impl App {
             let game = &self.game;
             let bindings = self.bindings.clone();
             let h_gpu = scope.spawn(|| pollster::block_on(render::create_device(&instance, Some(&surface))));
+            // Звук готовится в своём потоке одновременно с меню и Vulkan: разбор звуковых XML/библиотек
+            // (`Audio::new`) идёт параллельно, а сам поток вывода открывается фоном (`Sound::from_data`).
+            let audio_settings = settings.clone();
+            let h_audio = scope.spawn(move || audio::Audio::new(game, &audio_settings));
             let menu = ui::menu::Menu::new(game, settings, bindings);
-            let audio = audio::Audio::new(game, &menu.settings);
+            let audio = h_audio.join().unwrap_or_else(|_| std::panic::resume_unwind(Box::new("поток звука")));
             let gpu = h_gpu.join().unwrap_or_else(|_| std::panic::resume_unwind(Box::new("поток видеокарты")));
             (menu, audio, gpu)
         });
