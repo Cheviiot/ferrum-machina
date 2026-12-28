@@ -1998,13 +1998,20 @@ impl App {
         if first && self.level.is_none() {
             let g = self.game.arc();
             let map = self.args.map.clone();
+            let warm_map = map.clone();
             self.level_job = Some(std::thread::Builder::new().name("level".into()).spawn(move || Level::load(&g, &map)).map_err(|e| anyhow::anyhow!("поток уровня: {e}"))?);
-            // Таблицы, которые понадобятся `Renderer::new` (постэффекты, свойства тайлов), читаем фоном уже сейчас:
+            // Таблицы, которые понадобятся `Renderer::new` и `Particles::new`, читаем фоном уже сейчас:
             // их разбор не ждёт сборки рендера.
             let root = self.game.root.clone();
+            let warm_game = self.game.arc();
+            let warm_map_dir = root.join("data/maps").join(&warm_map);
             let _ = std::thread::Builder::new().name("warmup".into()).spawn(move || {
                 let _ = crate::formats::xml::load_shared(&root.join("data/PostEffects.xml"));
                 let _ = crate::formats::xml::load_shared(&root.join("data/tiles/TilesProps.xml"));
+                let _ = crate::formats::xml::load_shared(&root.join("data/models/commonservers.xml"));
+                let _ = crate::formats::xml::load_shared(&crate::level::map_file(&warm_map_dir, "servers.xml"));
+                let _ = crate::effects::Library::shared(&warm_game);
+                crate::render::warm_cloud_noise();
             });
         }
         // Окно — по настройкам (`r_width`, `r_height`, `r_fullScreen`; полный экран — без рамки на
@@ -2140,8 +2147,8 @@ impl App {
         let main_menu = level.name.eq_ignore_ascii_case(&main_menu_level(&self.game));
         let graphics = self.menu.as_ref().map_or_else(graphics::Graphics::default, |m| m.settings.graphics);
         let (game, level, args) = (&self.game, level, &self.args);
-        // Заставку создаём и показываем на главном потоке, а рендер мира собираем в соседнем потоке: создание
-        // проходов/шейдеров и конвейеров (~1 с на эмуляторе) идёт одновременно с первым кадром заставки.
+        // Рендер мира собираем в соседнем потоке: создание проходов/шейдеров и конвейеров идёт одновременно
+        // с подготовкой мира и скриптов на главном (на Android заставку закрывает системный экран запуска).
         let preload_ui: Vec<std::path::PathBuf> = if main_menu {
             self.menu.as_ref().map(|m| m.screen_texture_paths()).unwrap_or_default()
         } else {
@@ -2152,13 +2159,22 @@ impl App {
             let (dev, q, fmt, size) = (device.clone(), queue.clone(), config.format, (config.width, config.height));
             let h = scope.spawn(move || Renderer::new(dev, q, fmt, size, game, level, args.fog, graphics, preload_ui));
             // Android: поверхность настраиваем здесь, пока в соседнем потоке собирается `Renderer::new`
-            // (~0,05 с на эмуляторе) — главный поток всё равно занят заставкой и чтением реестра мира.
+            // (~0,05 с на эмуляторе) — главный поток всё равно занят чтением реестра мира.
             #[cfg(target_os = "android")]
             surface.configure(&device, &config);
-            let mut screen = ui::splash::Splash::new(game, &level.name, LOAD_STAGES, main_menu).map(|s| ui::splash::Screen::new(s, &device, &queue, config.format));
-            if let Some(s) = screen.as_mut() {
-                s.present(&surface);
-            }
+            // На Android первый кадр заставки (сборка Ui + конвейер интерфейса + отрисовка/показ кадра) занимал
+            // ~0,43 с главного потока и столько же процессора в параллельной сборке рендера; системная заставка
+            // Android уже закрывает запуск до первого кадра, поэтому стартовую заставку здесь не строим.
+            #[cfg(target_os = "android")]
+            let mut screen: Option<ui::splash::Screen> = None;
+            #[cfg(not(target_os = "android"))]
+            let screen = {
+                let mut screen = ui::splash::Splash::new(game, &level.name, LOAD_STAGES, main_menu).map(|s| ui::splash::Screen::new(s, &device, &queue, config.format));
+                if let Some(s) = screen.as_mut() {
+                    s.present(&surface);
+                }
+                screen
+            };
             // Пока рендер мира собирается в соседнем потоке, главный поток не простаивает: читает реестр карты
             // (`World::load`, содержит `Rc` и остаётся на главном потоке) — потом `start_scripts` сразу к делу.
             let map_dir = game.root.join("data/maps").join(&level.name);
@@ -2171,15 +2187,15 @@ impl App {
         });
         let mut prebuilt_scripts = Some(prebuilt_scripts);
         let mut renderer = renderer_res?;
-        // Копии текстур, загруженных при сборке рендера, отправляем на видеокарту сразу в отдельном потоке:
-        // `queue.submit([])` на эмуляторе ~40 мс, и он не должен задерживать старт скриптов/первый кадр.
-        let queue_flush = {
+        // Копии текстур, загруженных при сборке рендера, отправляем на видеокарту сразу в отдельном потоке.
+        // Не ждём его в `build_state`: первый кадр всё равно вызовет `submit` (он сам сбросит оставшиеся
+        // копии), а ожидание пустой отправки на эмуляторе занимало ~0,04 с и откладывало `request_redraw`.
+        let _queue_flush = {
             let q = renderer.queue.clone();
             let d = renderer.device.clone();
             std::thread::Builder::new().name("queue flush".into()).spawn(move || {
-                let mut enc = d.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("flush") });
+                let enc = d.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("flush") });
                 q.submit([enc.finish()]);
-                let _ = d.poll(wgpu::Maintain::Poll);
             }).ok()
         };
         let built = loading::scope(
@@ -2227,9 +2243,6 @@ impl App {
             },
         );
         let (renderer, drive, camera, hud) = built?;
-        if let Some(h) = queue_flush {
-            let _ = h.join();
-        }
         let free = drive.is_none() || self.args.cam.is_some();
         Ok(State { window: Some(window), surface: Some(surface), config, instance, adapter, renderer, camera, drive, hud, free, pending: 0.0, anim_ms: 0.0, loading: None, restart: None, load_save: None, sim_job: None, sim_alpha: None })
     }

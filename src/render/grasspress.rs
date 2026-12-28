@@ -195,7 +195,7 @@ impl Press {
             label: Some("место следа травы"), contents: bytemuck::cast_slice(&[0.0_f32; 8]),
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST });
         Self { cells: HashMap::new(), previous: HashMap::new(), seconds: None, uploaded: None,
-            bounds: [0.0; 4], texture, view, rect, pixels: vec![[0; 4]; (SIDE * SIDE) as usize], dirty: HashMap::new(),
+            bounds: [0.0; 4], texture, view, rect, pixels: Vec::new(), dirty: HashMap::new(),
             enabled: std::env::var("EXM_GRASS_PRESS").as_deref() != Ok("0"), peak: 0 }
     }
     pub fn frame(&mut self, seconds: f32, contacts: Vec<Contact>) -> Vec<Vec3> {
@@ -203,6 +203,9 @@ impl Press {
         let report = self.seconds.is_none_or(|s| s.floor() != seconds.floor());
         self.seconds = Some(seconds);
         // Касание, пропавшее ненадолго (`GAP`), помнится: вернувшись, оно продолжит след от прежней точки.
+        if !contacts.is_empty() && self.pixels.is_empty() {
+            self.pixels = vec![[0; 4]; (SIDE * SIDE) as usize];
+        }
         let mut previous: HashMap<Presser, (Vec3, f32)> = self.previous.iter().filter(|(_, &(_, t))| seconds - t <= GAP)
             .map(|(&k, &v)| (k, v)).collect();
         for c in contacts.into_iter().filter(|_| self.enabled) {

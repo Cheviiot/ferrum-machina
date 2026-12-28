@@ -74,7 +74,7 @@ struct Node {
     max_x: f32,
 }
 
-fn load_sets(game: &Game, path: &Path) -> (Vec<Set>, HashMap<String, usize>) {
+fn load_sets(game: &Game, path: &Path, used: &std::collections::HashSet<String>) -> (Vec<Set>, HashMap<String, usize>) {
     let mut sets = Vec::new();
     let mut names = HashMap::new();
     let Ok(root) = xml::load(path) else { return (sets, names) };
@@ -90,6 +90,14 @@ fn load_sets(game: &Game, path: &Path) -> (Vec<Set>, HashMap<String, usize>) {
     let mut unique: Vec<PathBuf> = Vec::new();
     for set_el in root.children_named("Set") {
         let trace = set_el.attr("WheelTrace").map(str::trim).filter(|t| !t.is_empty()).map(str::to_string);
+        let set_name = set_el.attr("name").map(str::to_string);
+        // Наборы, не упомянутые ни одним узлом карты (в mainmenu используются 4 из 19), не разбираем: их `.gam`
+        // и вершины для швов не нужны (на Android разбор всех наборов занимал ~0,1 с).
+        let is_used = set_name.as_ref().is_some_and(|n| used.contains(&n.trim().to_ascii_lowercase()));
+        if !is_used {
+            raw.push(RawSet { name: set_name, trace, items: Vec::new() });
+            continue;
+        }
         let mut items = Vec::new();
         for item in set_el.children_named("Item") {
             let kind = item.attr("type").and_then(|t| t.trim().parse::<usize>().ok()).unwrap_or(0);
@@ -103,23 +111,34 @@ fn load_sets(game: &Game, path: &Path) -> (Vec<Set>, HashMap<String, usize>) {
             }
             items.push((kind, file));
         }
-        raw.push(RawSet { name: set_el.attr("name").map(str::to_string), trace, items });
+        raw.push(RawSet { name: set_name, trace, items });
     }
     let loaded: HashMap<PathBuf, Arc<gam::Model>> = if unique.is_empty() {
         HashMap::new()
     } else {
-        let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).clamp(1, 8).min(unique.len());
-        let chunk = unique.len().div_ceil(threads);
-        let parts: Vec<Vec<(PathBuf, gam::Model)>> = std::thread::scope(|scope| {
-            let handles: Vec<_> = unique
-                .chunks(chunk)
-                .map(|part| {
-                    scope.spawn(move || -> Vec<(PathBuf, gam::Model)> { part.iter().filter_map(|p| gam::Model::load(p).ok().map(|m| (p.clone(), m))).collect() })
-                })
-                .collect();
-            handles.into_iter().map(|h| h.join().unwrap_or_else(|_| std::panic::resume_unwind(Box::new("поток моделей дорог")))).collect()
-        });
-        parts.into_iter().flatten().map(|(p, m)| (p, Arc::new(m))).collect()
+        // На маленьких наборах (в mainmenu 4 набора — 13 файлов по ~5 КБ) дешевле разобрать подряд:
+        // создание потоков на эмуляторе заметно дороже самих файлов.
+        let total: u64 = unique.iter().filter_map(|p| std::fs::metadata(p).ok()).map(|m| m.len()).sum();
+        let threads = if unique.len() < 2 || total < (1 << 20) {
+            1
+        } else {
+            std::thread::available_parallelism().map_or(1, |n| n.get()).clamp(1, 8).min(unique.len())
+        };
+        if threads <= 1 {
+            unique.iter().filter_map(|p| gam::Model::load(p).ok().map(|m| (p.clone(), Arc::new(m)))).collect()
+        } else {
+            let chunk = unique.len().div_ceil(threads);
+            let parts: Vec<Vec<(PathBuf, gam::Model)>> = std::thread::scope(|scope| {
+                let handles: Vec<_> = unique
+                    .chunks(chunk)
+                    .map(|part| {
+                        scope.spawn(move || -> Vec<(PathBuf, gam::Model)> { part.iter().filter_map(|p| gam::Model::load(p).ok().map(|m| (p.clone(), m))).collect() })
+                    })
+                    .collect();
+                handles.into_iter().map(|h| h.join().unwrap_or_else(|_| std::panic::resume_unwind(Box::new("поток моделей дорог")))).collect()
+            });
+            parts.into_iter().flatten().map(|(p, m)| (p, Arc::new(m))).collect()
+        }
     };
     for raw_set in raw {
         let mut set = Set { models: Default::default(), min_x: [0.0; 4], max_x: [0.0; 4], size_z: [1.0; 4], min_z: [0.0; 4], max_z: [0.0; 4], bounds: Default::default(), fakes: Default::default(), trace: raw_set.trace };
@@ -309,10 +328,14 @@ fn spot_hash(mut h: u32) -> f32 {
 }
 
 pub fn build(game: &Game, roadset: &Path, roadmap: &Path, terrain: &Terrain) -> (Vec<RoadBatch>, Vec<RoadSpot>, Vec<([Vec3; 2], f32)>) {
-    let (sets, set_names) = load_sets(game, roadset);
     let Ok(root) = xml::load(roadmap) else { return Default::default() };
     let mut elements = Vec::new();
     collect_nodes(&root, &mut elements);
+    let used_sets: std::collections::HashSet<String> = elements
+        .iter()
+        .filter_map(|el| el.attr("roadset").map(|s| s.trim().to_ascii_lowercase()))
+        .collect();
+    let (sets, set_names) = load_sets(game, roadset, &used_sets);
 
     let mut nodes = Vec::new();
     let mut by_name = HashMap::new();

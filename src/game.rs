@@ -128,6 +128,9 @@ impl Game {
             let h_registry = scope.spawn(|| -> Result<(HashMap<String, String>, HashMap<String, Vec<(usize, i32, i32)>>)> {
                 let mut models = HashMap::new();
                 let mut looks = HashMap::new();
+                if let Some((m, l)) = load_registry_cache(&anim_path) {
+                    return Ok((m, l));
+                }
                 let registry = xml::load_shared(&anim_path)?;
                 for m in registry.children_named("model") {
                     if let (Some(id), Some(file)) = (m.attr("id"), m.attr("file")) {
@@ -148,6 +151,7 @@ impl Game {
                         }
                     }
                 }
+                save_registry_cache(&anim_path, &models, &looks);
                 Ok((models, looks))
             });
             let h_objects = scope.spawn(|| -> (HashMap<String, xml::Element>, Vec<String>) {
@@ -163,40 +167,10 @@ impl Game {
                     }
                 }
                 let mut prototypes = HashMap::new();
-                if files.len() <= 1 {
-                    for path in &files {
-                        match xml::load(path) {
-                            Ok(doc) => collect_prototypes(&doc, &mut prototypes),
-                            Err(e) => eprintln!("{}: {e:#}", path.display()),
-                        }
-                    }
-                } else {
-                    // Файлы прототипов независимы (на Android их десятки, и чтение/разбор по одному занимал ~0,1 с):
-                    // разбираем параллельно, слияние — в порядке обхода файлов (повтор имени — первая запись).
-                    let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).clamp(1, 8).min(files.len());
-                    let chunk = files.len().div_ceil(threads);
-                    let maps: Vec<HashMap<String, xml::Element>> = std::thread::scope(|scope| {
-                        let handles: Vec<_> = files
-                            .chunks(chunk)
-                            .map(|part| {
-                                scope.spawn(move || {
-                                    let mut map = HashMap::new();
-                                    for path in part {
-                                        match xml::load(path) {
-                                            Ok(doc) => collect_prototypes(&doc, &mut map),
-                                            Err(e) => eprintln!("{}: {e:#}", path.display()),
-                                        }
-                                    }
-                                    map
-                                })
-                            })
-                            .collect();
-                        handles.into_iter().map(|h| h.join().unwrap_or_else(|_| std::panic::resume_unwind(Box::new("поток прототипов")))).collect()
-                    });
-                    for map in maps {
-                        for (k, v) in map {
-                            prototypes.entry(k).or_insert(v);
-                        }
+                for path in &files {
+                    match xml::load(path) {
+                        Ok(doc) => collect_prototypes(&doc, &mut prototypes),
+                        Err(e) => eprintln!("{}: {e:#}", path.display()),
                     }
                 }
                 let mut order = Vec::new();
@@ -713,6 +687,116 @@ impl Difficulty {
     /// прижимается к крайнему.
     pub fn coeffs(&self) -> &DifficultyLevel {
         &self.levels[self.current().min(self.levels.len() - 1)]
+    }
+}
+
+// Двоичный кэш таблиц `animmodels.xml` (id -> файл и скины действий): сам XML 370 КБ, разбор в Naga-подобных
+// циклах на ARM/эмуляторе занимал до 0,1 с. Ключ — путь, размер, время изменения и версия; данные с контрольной суммой.
+const REGISTRY_CACHE_MAGIC: &[u8; 8] = b"FMGREG01";
+
+fn registry_cache_path(path: &Path) -> Option<std::path::PathBuf> {
+    let meta = std::fs::metadata(path).ok()?;
+    let mut key = path.to_string_lossy().as_bytes().to_vec();
+    key.extend_from_slice(&meta.len().to_le_bytes());
+    let ns = meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_nanos()).unwrap_or(0);
+    key.extend_from_slice(&ns.to_le_bytes());
+    key.extend_from_slice(crate::RELEASE.as_bytes());
+    let version = crate::RELEASE.rsplit(' ').next().unwrap_or("cache").replace('.', "_");
+    Some(path.parent()?.parent()?.parent()?.join("shader_cache").join(version).join(format!("game_registry_{:016x}.bin", crate::render::fnv1a64(&key))))
+}
+
+fn put_u32(out: &mut Vec<u8>, v: usize) {
+    out.extend_from_slice(&(v as u32).to_le_bytes());
+}
+
+fn put_str(out: &mut Vec<u8>, s: &str) {
+    put_u32(out, s.len());
+    out.extend_from_slice(s.as_bytes());
+}
+
+fn get_u32(r: &mut &[u8]) -> Option<u32> {
+    let b: [u8; 4] = r.get(..4)?.try_into().ok()?;
+    *r = &r[4..];
+    Some(u32::from_le_bytes(b))
+}
+
+fn get_i32(r: &mut &[u8]) -> Option<i32> {
+    get_u32(r).map(|v| v as i32)
+}
+
+fn get_str(r: &mut &[u8]) -> Option<String> {
+    let n = get_u32(r)? as usize;
+    let s = r.get(..n)?;
+    *r = &r[n..];
+    Some(std::str::from_utf8(s).ok()?.to_string())
+}
+
+type RegistryTables = (HashMap<String, String>, HashMap<String, Vec<(usize, i32, i32)>>);
+
+fn load_registry_cache(anim_path: &Path) -> Option<RegistryTables> {
+    let path = registry_cache_path(anim_path)?;
+    let bytes = std::fs::read(path).ok()?;
+    if bytes.len() < 24 || &bytes[..8] != REGISTRY_CACHE_MAGIC {
+        return None;
+    }
+    let len = u64::from_le_bytes(bytes[8..16].try_into().ok()?) as usize;
+    let sum = u64::from_le_bytes(bytes[16..24].try_into().ok()?);
+    let data = &bytes[24..];
+    if data.len() != len || crate::render::fnv1a64(data) != sum {
+        return None;
+    }
+    let mut r = data;
+    let nm = get_u32(&mut r)? as usize;
+    if nm > 1_000_000 { return None; }
+    let mut models = HashMap::with_capacity(nm);
+    for _ in 0..nm {
+        models.insert(get_str(&mut r)?, get_str(&mut r)?);
+    }
+    let nl = get_u32(&mut r)? as usize;
+    if nl > 1_000_000 { return None; }
+    let mut looks = HashMap::with_capacity(nl);
+    for _ in 0..nl {
+        let key = get_str(&mut r)?;
+        let n = get_u32(&mut r)? as usize;
+        if n > 100_000 { return None; }
+        let mut acts = Vec::with_capacity(n);
+        for _ in 0..n {
+            acts.push((get_u32(&mut r)? as usize, get_i32(&mut r)?, get_i32(&mut r)?));
+        }
+        looks.insert(key, acts);
+    }
+    r.is_empty().then_some((models, looks))
+}
+
+fn save_registry_cache(anim_path: &Path, models: &HashMap<String, String>, looks: &HashMap<String, Vec<(usize, i32, i32)>>) {
+    let Some(path) = registry_cache_path(anim_path) else { return };
+    let mut data = Vec::new();
+    put_u32(&mut data, models.len());
+    for (k, v) in models {
+        put_str(&mut data, k);
+        put_str(&mut data, v);
+    }
+    put_u32(&mut data, looks.len());
+    for (k, acts) in looks {
+        put_str(&mut data, k);
+        put_u32(&mut data, acts.len());
+        for &(a, s, c) in acts {
+            put_u32(&mut data, a);
+            data.extend_from_slice(&s.to_le_bytes());
+            data.extend_from_slice(&c.to_le_bytes());
+        }
+    }
+    let mut out = Vec::with_capacity(24 + data.len());
+    out.extend_from_slice(REGISTRY_CACHE_MAGIC);
+    out.extend_from_slice(&(data.len() as u64).to_le_bytes());
+    out.extend_from_slice(&crate::render::fnv1a64(&data).to_le_bytes());
+    out.extend_from_slice(&data);
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let tmp = path.with_extension(format!("tmp{}", std::process::id()));
+    if std::fs::write(&tmp, &out).is_ok() {
+        let _ = std::fs::rename(&tmp, path);
     }
 }
 

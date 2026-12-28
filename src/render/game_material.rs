@@ -35,7 +35,7 @@ impl Program {
             let module = dx9::parse_spirv(stage.code)?;
             let info = naga::valid::Validator::new(Default::default(), Default::default()).validate(&module)?;
             let wgsl = naga::back::wgsl::write_string(&module, &info, naga::back::wgsl::WriterFlags::empty())?;
-            Ok((crate::render::cached_shader_module(device, (wgsl).to_string()), module))
+            Ok((crate::render::cached_shader_module_naga(device, (wgsl).to_string()), module))
         };
         let (vertex, vertex_module) = make_shader(&vs)?;
         let (pixel, fragment) = make_shader(&ps)?;

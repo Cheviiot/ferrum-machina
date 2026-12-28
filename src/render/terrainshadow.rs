@@ -321,11 +321,45 @@ impl TerrainShadow {
         self.slots = if on { (0..=NORMALS).map(|_| Self::texture(device, self.n, SLOT_FORMAT)).collect() } else { Vec::new() };
         self.binds = Default::default();
         self.blend_binds = Default::default();
+        if on {
+            // Первый кадр всегда считает нормали (слот NORMALS), слот 0 и смесь 0/0 (скачок солнца): группы
+            // готовим сразу, в фоновой задаче `Renderer::new`, а не в записи первого кадра.
+            self.binds[NORMALS] = Some(self.slot_bind(device, NORMALS));
+            self.binds[0] = Some(self.slot_bind(device, 0));
+            self.blend_binds[0][0] = Some(self.blend_bind(device, 0, 0));
+        }
         self.lo = None;
         self.hi = None;
         self.next = None;
         self.shown = None;
         true
+    }
+
+    fn slot_bind(&self, device: &wgpu::Device, slot: usize) -> wgpu::BindGroup {
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("terrain shadow"),
+            layout: &self.layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: self.params.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&self.heights) },
+                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&self.slots[slot]) },
+            ],
+        })
+    }
+
+    fn blend_bind(&self, device: &wgpu::Device, lo: usize, hi: usize) -> wgpu::BindGroup {
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("terrain shadow blend"),
+            layout: &self.blend_layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: self.blend_params.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&self.heights) },
+                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&self.slots[lo]) },
+                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&self.slots[hi]) },
+                wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(&self.view) },
+                wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(&self.slots[NORMALS]) },
+            ],
+        })
     }
 
     /// Счёт горизонта под `dir` в слот: полоса `band` или, без неё, целиком.
@@ -339,43 +373,24 @@ impl TerrainShadow {
             return;
         }
         queue.write_buffer(&self.params, 0, bytemuck::bytes_of(&Params { dir: [dir.x, dir.y, self.top, CELL], rows: [first, 0, 0, 0] }));
-        let bind = self.binds[slot].get_or_insert_with(|| {
-            device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("terrain shadow"),
-                layout: &self.layout,
-                entries: &[
-                    wgpu::BindGroupEntry { binding: 0, resource: self.params.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&self.heights) },
-                    wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&self.slots[slot]) },
-                ],
-            })
-        });
+        if self.binds[slot].is_none() {
+            self.binds[slot] = Some(self.slot_bind(device, slot));
+        }
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("terrain shadow"), timestamp_writes: None });
         pass.set_pipeline(if slot == NORMALS { &self.normals_pipeline } else { &self.pipeline });
-        pass.set_bind_group(0, &*bind, &[]);
+        pass.set_bind_group(0, self.binds[slot].as_ref().expect("группа слота"), &[]);
         pass.dispatch_workgroups(self.n.div_ceil(8), rows.div_ceil(8), 1);
     }
 
     /// Смесь слотов `lo` и `hi` с долей `f` в текстуру шейдеров.
     fn blend(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, lo: usize, hi: usize, f: f32) {
         queue.write_buffer(&self.blend_params, 0, bytemuck::bytes_of(&BlendParams { mix: [f, 0.0, 0.0, 0.0] }));
-        let bind = self.blend_binds[lo][hi].get_or_insert_with(|| {
-            device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("terrain shadow blend"),
-                layout: &self.blend_layout,
-                entries: &[
-                    wgpu::BindGroupEntry { binding: 0, resource: self.blend_params.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&self.heights) },
-                    wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&self.slots[lo]) },
-                    wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&self.slots[hi]) },
-                    wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(&self.view) },
-                    wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(&self.slots[NORMALS]) },
-                ],
-            })
-        });
+        if self.blend_binds[lo][hi].is_none() {
+            self.blend_binds[lo][hi] = Some(self.blend_bind(device, lo, hi));
+        }
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("terrain shadow blend"), timestamp_writes: None });
         pass.set_pipeline(&self.blend_pipeline);
-        pass.set_bind_group(0, &*bind, &[]);
+        pass.set_bind_group(0, self.blend_binds[lo][hi].as_ref().expect("группа смеси"), &[]);
         pass.dispatch_workgroups(self.n.div_ceil(8), self.n.div_ceil(8), 1);
         self.shown = Some((lo, hi, f));
     }

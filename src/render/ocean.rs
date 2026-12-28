@@ -84,11 +84,37 @@ pub struct Ocean {
 
 impl Ocean {
     pub fn new(device: &wgpu::Device) -> Self {
+        let compute = wgpu::ShaderStages::COMPUTE;
+        let write = wgpu::StorageTextureAccess::WriteOnly;
+        let array = wgpu::TextureViewDimension::D2Array;
+        let entry = |binding: u32| -> wgpu::BindGroupLayoutEntry {
+            let ty = match binding {
+                0 => wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None },
+                1 | 2 | 8 => wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Storage { read_only: false }, has_dynamic_offset: false, min_binding_size: None },
+                3 | 4 | 5 | 7 | 10 => wgpu::BindingType::StorageTexture { access: write, format: wgpu::TextureFormat::Rgba16Float, view_dimension: array },
+                6 | 9 => wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: false }, view_dimension: array, multisampled: false },
+                _ => unreachable!(),
+            };
+            wgpu::BindGroupLayoutEntry { binding, visibility: compute, ty, count: None }
+        };
+        let make_layout = |bindings: &[u32]| {
+            let entries: Vec<_> = bindings.iter().map(|&b| entry(b)).collect();
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("волны"), entries: &entries })
+        };
+        let layout_init = make_layout(&[0, 8]);
+        let layout_spectrum = make_layout(&[0, 1, 8]);
+        let layout_rows = make_layout(&[1]);
+        let layout_assemble = make_layout(&[0, 1, 2, 3, 4, 5]);
+        let layout_down = make_layout(&[6, 7, 9, 10]);
+        let make_pl = |layout: &wgpu::BindGroupLayout| device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("волны"), bind_group_layouts: &[layout], push_constant_ranges: &[] });
+        let (pl_init, pl_spectrum, pl_rows, pl_assemble, pl_down) = (make_pl(&layout_init), make_pl(&layout_spectrum), make_pl(&layout_rows), make_pl(&layout_assemble), make_pl(&layout_down));
+        // Явные разметки по точкам входа (у каждой свои привязки, в сумме 5 storage-текстур — больше лимита 4):
+        // шейдер собирается один раз в SPIR-V (кэш на диске), без Naga-размышления и авто-разметки на запуске.
         let module = crate::render::cached_shader_module(device, (crate::render::wgsl::OCEAN).to_string());
-        let pipeline = |entry: &str| {
+        let pipeline = |entry: &str, pl: &wgpu::PipelineLayout| {
             device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
                 label: Some(entry),
-                layout: None,
+                layout: Some(pl),
                 module: &module,
                 entry_point: Some(entry),
                 compilation_options: Default::default(),
@@ -128,25 +154,25 @@ impl Ocean {
             })
         };
         let all = |t: &wgpu::Texture| t.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default() });
-        let bind = |p: &wgpu::ComputePipeline, entries: &[(u32, wgpu::BindingResource)]| {
+        let bind = |layout: &wgpu::BindGroupLayout, entries: &[(u32, wgpu::BindingResource)]| {
             device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("волны"),
-                layout: &p.get_bind_group_layout(0),
+                layout,
                 entries: &entries.iter().map(|(binding, resource)| wgpu::BindGroupEntry { binding: *binding, resource: resource.clone() }).collect::<Vec<_>>(),
             })
         };
         let layers = CASCADES.len() as u32;
-        let (spectrum, rows, cols, assemble) = (pipeline("spectrum"), pipeline("rows"), pipeline("cols"), pipeline("assemble"));
-        let init = pipeline("init");
-        let init = (bind(&init, &[(0, params.as_entire_binding()), (8, start.as_entire_binding())]), init);
+        let (spectrum, rows, cols, assemble) = (pipeline("spectrum", &pl_spectrum), pipeline("rows", &pl_rows), pipeline("cols", &pl_rows), pipeline("assemble", &pl_assemble));
+        let init = pipeline("init", &pl_init);
+        let init = (bind(&layout_init, &[(0, params.as_entire_binding()), (8, start.as_entire_binding())]), init);
         let init = (init.1, init.0);
         let outs: Vec<wgpu::TextureView> = textures.iter().map(|t| level(t, 0)).collect();
         let passes = vec![
-            (bind(&spectrum, &[(0, params.as_entire_binding()), (1, spec.as_entire_binding()), (8, start.as_entire_binding())]), spectrum, [SIZE / 16, SIZE / 16, layers]),
-            (bind(&rows, &[(1, spec.as_entire_binding())]), rows, [SIZE, layers, 1]),
-            (bind(&cols, &[(1, spec.as_entire_binding())]), cols, [SIZE, layers, 1]),
+            (bind(&layout_spectrum, &[(0, params.as_entire_binding()), (1, spec.as_entire_binding()), (8, start.as_entire_binding())]), spectrum, [SIZE / 16, SIZE / 16, layers]),
+            (bind(&layout_rows, &[(1, spec.as_entire_binding())]), rows, [SIZE, layers, 1]),
+            (bind(&layout_rows, &[(1, spec.as_entire_binding())]), cols, [SIZE, layers, 1]),
             (
-                bind(&assemble, &[
+                bind(&layout_assemble, &[
                     (0, params.as_entire_binding()),
                     (1, spec.as_entire_binding()),
                     (2, foam.as_entire_binding()),
@@ -161,11 +187,11 @@ impl Ocean {
         .into_iter()
         .map(|(b, p, n)| (p, b, n))
         .collect();
-        let down = pipeline("down");
+        let down = pipeline("down", &pl_down);
         let down_binds = (1..LEVELS)
             .map(|mip| {
                 let (s0, s1, j0, j1) = (level(&textures[1], mip - 1), level(&textures[1], mip), level(&textures[2], mip - 1), level(&textures[2], mip));
-                bind(&down, &[
+                bind(&layout_down, &[
                     (6, wgpu::BindingResource::TextureView(&s0)),
                     (7, wgpu::BindingResource::TextureView(&s1)),
                     (9, wgpu::BindingResource::TextureView(&j0)),

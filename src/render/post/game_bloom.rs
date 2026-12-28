@@ -5,6 +5,7 @@ use wgpu::*;
 
 pub(super) struct GameBloom {
     pipeline: RenderPipeline,
+    layout: BindGroupLayout,
     bindings: Vec<u32>,
     registers: Vec<usize>,
     pub(super) input: TextureView,
@@ -76,6 +77,23 @@ impl GameBloom {
                 (registers, bindings, wgsl)
             }
         };
+        // Явная разметка группы 0 (шейдер собирается один раз в SPIR-V и кэшируется на диске): при `layout: None`
+        // wgpu выводит разметку через Naga-размышление при каждом запуске, на Android/эмуляторе это сотни мс.
+        let layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+            label: Some("game bloom"),
+            entries: &[
+                BindGroupLayoutEntry { binding: 0, visibility: ShaderStages::FRAGMENT, ty: BindingType::Texture { sample_type: TextureSampleType::Float { filterable: true }, view_dimension: TextureViewDimension::D2, multisampled: false }, count: None },
+                BindGroupLayoutEntry { binding: 1, visibility: ShaderStages::FRAGMENT, ty: BindingType::Texture { sample_type: TextureSampleType::Float { filterable: true }, view_dimension: TextureViewDimension::D2, multisampled: false }, count: None },
+                BindGroupLayoutEntry { binding: 2, visibility: ShaderStages::FRAGMENT, ty: BindingType::Sampler(SamplerBindingType::Filtering), count: None },
+                BindGroupLayoutEntry { binding: 3, visibility: ShaderStages::FRAGMENT, ty: BindingType::Sampler(SamplerBindingType::Filtering), count: None },
+                BindGroupLayoutEntry { binding: 4, visibility: ShaderStages::FRAGMENT, ty: BindingType::Buffer { ty: BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None }, count: None },
+            ],
+        });
+        let pipeline_layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
+            label: Some("game bloom"),
+            bind_group_layouts: &[&layout],
+            push_constant_ranges: &[],
+        });
         device.push_error_scope(ErrorFilter::Validation);
         let fragment = crate::render::cached_shader_module(device, fragment_wgsl);
         let vertex = crate::render::cached_shader_module(device, (r#"
@@ -91,10 +109,10 @@ impl GameBloom {
                 }
             "#).to_string());
         let pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
-            label: Some("game bloom"), layout: None,
+            label: Some("game bloom"), layout: Some(&pipeline_layout),
             vertex: VertexState { module: &vertex, entry_point: Some("vs"), buffers: &[], compilation_options: Default::default() },
             fragment: Some(FragmentState {
-                module: &fragment, entry_point: None, compilation_options: Default::default(),
+                module: &fragment, entry_point: Some("main"), compilation_options: Default::default(),
                 targets: &[Some(ColorTargetState { format, blend: None, write_mask: ColorWrites::ALL })],
             }),
             primitive: Default::default(), depth_stencil: None, multisample: Default::default(), multiview: None, cache: crate::render::pipeline_cache_ref(),
@@ -103,7 +121,7 @@ impl GameBloom {
             anyhow::bail!("{error}");
         }
         println!("блум: {}", path.display());
-        Ok(Self { pipeline, bindings, registers,
+        Ok(Self { pipeline, layout, bindings, registers,
             input: super::texture(device, "game bloom input", format, width, height),
             output: super::texture(device, "game bloom output", format, width, height),
             binds: None,
@@ -129,7 +147,7 @@ impl GameBloom {
                 2 | 3 => BindingResource::Sampler(sampler),
                 _ => BindingResource::Buffer(BufferBinding { buffer: params, offset: super::SLOT * 9, size: BufferSize::new(super::SLOT) }),
             } }).collect::<Vec<_>>();
-            device.create_bind_group(&BindGroupDescriptor { label: Some("game bloom"), layout: &self.pipeline.get_bind_group_layout(0), entries: &entries })
+            device.create_bind_group(&BindGroupDescriptor { label: Some("game bloom"), layout: &self.layout, entries: &entries })
         }));
     }
 

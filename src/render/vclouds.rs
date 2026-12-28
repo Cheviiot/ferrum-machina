@@ -337,6 +337,17 @@ fn bake_noise_in_background() {
 pub fn noise() -> &'static [u8] {
     NOISE.get_or_init(|| {
         let n = NOISE_SIDE;
+        let expected = n * n * n * 4;
+        // Шум детерминированный: считаем один раз и держим на диске рядом с кэшем шейдеров
+        // (на Android/эмуляторе расчёт всех 64³ точек занимает ~0,3 с при каждом холодном запуске).
+        let cache_path = crate::render::shader_cache_dir().map(|d| d.join("cloud_noise_64_v1.bin"));
+        if let Some(path) = &cache_path {
+            if let Ok(bytes) = std::fs::read(path) {
+                if bytes.len() == expected {
+                    return bytes;
+                }
+            }
+        }
         let mut shape = vec![0.0f32; n * n * n];
         let mut edge = vec![0.0f32; n * n * n];
         for z in 0..n {
@@ -354,10 +365,19 @@ pub fn noise() -> &'static [u8] {
         }
         equalize(&mut shape);
         let (lo, hi) = edge.iter().fold((f32::MAX, f32::MIN), |(a, b), &v| (a.min(v), b.max(v)));
-        let mut out = Vec::with_capacity(n * n * n * 4);
+        let mut out = Vec::with_capacity(expected);
         for (s, e) in shape.iter().zip(&edge) {
             let e = (e - lo) / (hi - lo).max(1.0e-6);
             out.extend_from_slice(&[(s * 255.0).round() as u8, (e * 255.0).round() as u8, 0, 255]);
+        }
+        if let Some(path) = &cache_path {
+            if let Some(dir) = path.parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            let tmp = path.with_extension(format!("tmp{}", std::process::id()));
+            if std::fs::write(&tmp, &out).is_ok() {
+                let _ = std::fs::rename(&tmp, path);
+            }
         }
         out
     })

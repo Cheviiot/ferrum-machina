@@ -179,7 +179,7 @@ impl RayTrace {
                 mapped_at_creation: false,
             })
         };
-        let module = crate::render::cached_shader_module(device, (crate::render::wgsl::RAYTRACE_ATTRS).to_string());
+        let module = crate::render::cached_shader_module_naga(device, (crate::render::wgsl::RAYTRACE_ATTRS).to_string());
         let read = |binding, read_only| wgpu::BindGroupLayoutEntry {
             binding,
             visibility: wgpu::ShaderStages::COMPUTE,
