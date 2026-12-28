@@ -680,7 +680,7 @@ impl VClouds {
 
     /// Конвейер прохода.
     fn pipeline(device: &wgpu::Device, globals_layout: &wgpu::BindGroupLayout, layout: &wgpu::BindGroupLayout) -> wgpu::ComputePipeline {
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("vclouds"), source: wgpu::ShaderSource::Wgsl(source().into()) });
+        let module = crate::render::cached_shader_module(device, (source()).to_string());
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("vclouds"), bind_group_layouts: &[globals_layout, layout], push_constant_ranges: &[] });
         device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
             label: Some("vclouds"),

@@ -201,6 +201,15 @@ fn fs_candidates(face: &str, style: u32) -> Vec<Resolved> {
 /// пикселях экрана (`raster_scale()`), метрики — обратно в единицы интерфейса.
 pub(super) fn ttf(face: &str, height: f32, style: u32) -> Option<Font> {
     let k = super::raster_scale();
+    // Каждое `Ui::new` (меню, HUD, заставка) просит одни и те же шрифты схемы; растеризация всех знаков
+    // в атласы повторялась на каждый экран. Атласы лежат в памяти по ключу `mem:font/...`, поэтому готовый
+    // `Font` можно вернуть копией.
+    let cache_key = (face.to_string(), height.to_bits(), style, k.to_bits());
+    static CACHE: OnceLock<Mutex<HashMap<(String, u32, u32, u32), Option<Font>>>> = OnceLock::new();
+    if let Some(hit) = CACHE.get_or_init(|| Mutex::new(HashMap::new())).lock().unwrap_or_else(|e| e.into_inner()).get(&cache_key) {
+        return hit.clone();
+    }
+    let render = || -> Option<Font> {
     let y = height * k;
     let pixel = (96.0 * y * 0.013_888_889f32).round_ties_even().max(1.0);
     let resolved = resolve_font(face, style)?;
@@ -310,4 +319,8 @@ pub(super) fn ttf(face: &str, height: f32, style: u32) -> Option<Font> {
     }
     flush(&mut alpha, &mut pages);
     Some(Font { ttf: None, pages, glyphs, texels: k, bitmap: None, derived: false })
+    };
+    let result = render();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new())).lock().unwrap_or_else(|e| e.into_inner()).insert(cache_key, result.clone());
+    result
 }

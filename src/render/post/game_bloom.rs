@@ -41,10 +41,8 @@ impl GameBloom {
         let info = naga::valid::Validator::new(Default::default(), Default::default()).validate(&shader)?;
         let shader = naga::back::wgsl::write_string(&shader, &info, naga::back::wgsl::WriterFlags::empty())?;
         device.push_error_scope(ErrorFilter::Validation);
-        let fragment = device.create_shader_module(ShaderModuleDescriptor { label: Some("game bloom"), source: ShaderSource::Wgsl(shader.into()) });
-        let vertex = device.create_shader_module(ShaderModuleDescriptor {
-            label: Some("game bloom quad"),
-            source: ShaderSource::Wgsl(r#"
+        let fragment = crate::render::cached_shader_module(device, (shader).to_string());
+        let vertex = crate::render::cached_shader_module(device, (r#"
                 struct Quad {
                     @builtin(position) clip: vec4f,
                     @location(0) uv0: vec4f,
@@ -55,8 +53,7 @@ impl GameBloom {
                     let uv = vec4f(p.x, 1.0 - p.y, 0.0, 1.0);
                     return Quad(vec4f(p * 2.0 - 1.0, 0.0, 1.0), uv, uv);
                 }
-            "#.into()),
-        });
+            "#).to_string());
         let pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
             label: Some("game bloom"), layout: None,
             vertex: VertexState { module: &vertex, entry_point: Some("vs"), buffers: &[], compilation_options: Default::default() },

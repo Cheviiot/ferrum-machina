@@ -103,17 +103,29 @@ pub struct Screen {
     pass: crate::render::ui::UiPass,
     device: wgpu::Device,
     queue: wgpu::Queue,
+    /// Стадия и время последней показанной заставки: перерисовывать её на каждый процент хода (сотни раз за
+    /// загрузку статики) незачем — показ кадра на Android занимает миллисекунды.
+    last_stage: String,
+    last_present: std::time::Instant,
 }
 
 impl Screen {
     pub fn new(splash: Splash, device: &wgpu::Device, queue: &wgpu::Queue, format: wgpu::TextureFormat) -> Screen {
         let pass = crate::render::ui::UiPass::new(device, queue, format);
-        Screen { splash, pass, device: device.clone(), queue: queue.clone() }
+        Screen { splash, pass, device: device.clone(), queue: queue.clone(), last_stage: String::new(), last_present: std::time::Instant::now() }
     }
 
-    /// Ход загрузки: перерисовать заставку, если что-то на ней сменилось.
+    /// Ход загрузки: заставку показываем при смене стадии, в конце (100%) и не чаще раза в 80 мс — иначе
+    /// счётчики прогресса по 100 шагов на стадию давали полсотни лишних кадров и сотни мс загрузки.
     pub fn put(&mut self, surface: &wgpu::Surface, proc: i32, stage: &str) {
-        if self.splash.show(proc, stage) {
+        if !self.splash.show(proc, stage) {
+            return;
+        }
+        let stage_changed = stage != self.last_stage;
+        if stage_changed || proc >= 100 || self.last_present.elapsed().as_millis() >= 80 {
+            self.last_stage.clear();
+            self.last_stage.push_str(stage);
+            self.last_present = std::time::Instant::now();
             self.present(surface);
         }
     }

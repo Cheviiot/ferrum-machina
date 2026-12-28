@@ -284,7 +284,7 @@ pub struct PostPass {
 
 impl PostPass {
     pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat, width: u32, height: u32, game: &crate::game::Game) -> Self {
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("post"), source: wgpu::ShaderSource::Wgsl(SHADER.into()) });
+        let module = crate::render::cached_shader_module(device, (SHADER).to_string());
         let tex = |binding| wgpu::BindGroupLayoutEntry {
             binding,
             visibility: wgpu::ShaderStages::FRAGMENT,

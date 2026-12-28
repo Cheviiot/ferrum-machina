@@ -399,14 +399,8 @@ impl GodRays {
                 params_entry(2),
             ],
         });
-        let march_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("god rays march"),
-            source: wgpu::ShaderSource::Wgsl(format!("{}\n{consts}{COMMON}{}", crate::render::wgsl::GLOBALS, MARCH.replace("DEPTH_TYPE", depth_type)).into()),
-        });
-        let composite_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("god rays composite"),
-            source: wgpu::ShaderSource::Wgsl(format!("{consts}{}{COMMON}", COMPOSITE.replace("DEPTH_TYPE", depth_type)).into()),
-        });
+        let march_module = crate::render::cached_shader_module(device, (format!("{}\n{consts}{COMMON}{}", crate::render::wgsl::GLOBALS, MARCH.replace("DEPTH_TYPE", depth_type))).to_string());
+        let composite_module = crate::render::cached_shader_module(device, (format!("{consts}{}{COMMON}", COMPOSITE.replace("DEPTH_TYPE", depth_type))).to_string());
         let pipeline = |label, module: &wgpu::ShaderModule, entry: &str, layouts: &[&wgpu::BindGroupLayout], target: wgpu::ColorTargetState| {
             let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some(label), bind_group_layouts: layouts, push_constant_ranges: &[] });
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {

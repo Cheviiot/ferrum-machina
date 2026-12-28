@@ -214,7 +214,7 @@ impl RipplePass {
             ],
         });
         let source = SHADER.replace("SOURCES3", &(MAX_SOURCES * 3).to_string()).replace("CELLS", &CELLS.to_string());
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("рябь"), source: wgpu::ShaderSource::Wgsl(source.into()) });
+        let module = crate::render::cached_shader_module(device, (source).to_string());
         let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("рябь"), bind_group_layouts: &[&layout], push_constant_ranges: &[] });
         let pipeline = |entry: &str, format| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {

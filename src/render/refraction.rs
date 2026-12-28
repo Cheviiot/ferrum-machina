@@ -121,14 +121,8 @@ impl Refraction {
                 },
             ],
         });
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("преломление"),
-            source: wgpu::ShaderSource::Wgsl(
-                format!("const SKY: f32 = {SKY_DEPTH:.1};\n{SHADER}")
-                    .replace("DEPTH_TYPE", if samples > 1 { "texture_depth_multisampled_2d" } else { "texture_depth_2d" })
-                    .into(),
-            ),
-        });
+        let module = crate::render::cached_shader_module(device, format!("const SKY: f32 = {SKY_DEPTH:.1};
+{SHADER}").replace("DEPTH_TYPE", if samples > 1 { "texture_depth_multisampled_2d" } else { "texture_depth_2d" }));
         let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("преломление"), bind_group_layouts: &[&layout], push_constant_ranges: &[] });
         let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("преломление"),

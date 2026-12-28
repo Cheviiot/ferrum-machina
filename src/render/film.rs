@@ -97,7 +97,7 @@ fn scene_texture(device: &wgpu::Device, format: wgpu::TextureFormat, width: u32,
 
 impl FilmPass {
     pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, format: wgpu::TextureFormat, root: &Path, width: u32, height: u32) -> Self {
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("film"), source: wgpu::ShaderSource::Wgsl(SHADER.into()) });
+        let module = crate::render::cached_shader_module(device, (SHADER).to_string());
         let tex = |binding| wgpu::BindGroupLayoutEntry {
             binding,
             visibility: wgpu::ShaderStages::FRAGMENT,

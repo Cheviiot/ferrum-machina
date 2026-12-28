@@ -84,10 +84,7 @@ pub struct Ocean {
 
 impl Ocean {
     pub fn new(device: &wgpu::Device) -> Self {
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("волны"),
-            source: wgpu::ShaderSource::Wgsl(crate::render::wgsl::OCEAN.into()),
-        });
+        let module = crate::render::cached_shader_module(device, (crate::render::wgsl::OCEAN).to_string());
         let pipeline = |entry: &str| {
             device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
                 label: Some(entry),

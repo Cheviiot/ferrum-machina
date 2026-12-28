@@ -66,13 +66,10 @@ impl MotionBlur {
         let mask_format = if matches!(samples, 1 | 4) { TextureFormat::R8Unorm } else { TextureFormat::Rgba8Unorm };
         let mask = color(mask_format, 1);
         let mask_msaa = (samples > 1).then(|| color(mask_format, samples));
-        let mask_shader = device.create_shader_module(ShaderModuleDescriptor {
-            label: Some("маска подвижных моделей"),
-            source: ShaderSource::Wgsl(format!(
+        let mask_shader = crate::render::cached_shader_module(device, (format!(
                 "{}\n{}\n{}\n@fragment fn fs_motion_mask(in: VsOut) -> @location(0) vec4<f32> {{ return vec4<f32>(1.0); }}",
                 wgsl::GLOBALS, wgsl::GRASSPRESS, wgsl::MODEL,
-            ).into()),
-        });
+            )).to_string());
         let mask_layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
             label: Some("маска подвижных моделей"),
             bind_group_layouts: &[globals, material],
@@ -131,12 +128,9 @@ impl MotionBlur {
         let pipeline_layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
             label: Some("размытие при езде"), bind_group_layouts: &[&layout], push_constant_ranges: &[],
         });
-        let shader = device.create_shader_module(ShaderModuleDescriptor {
-            label: Some("размытие при езде"),
-            source: ShaderSource::Wgsl(include_str!("motion_blur.wgsl").replace(
+        let shader = crate::render::cached_shader_module(device, (include_str!("motion_blur.wgsl").replace(
                 "DEPTH_TYPE", if samples > 1 { "texture_depth_multisampled_2d" } else { "texture_depth_2d" },
-            ).into()),
-        });
+            )).to_string());
         let constants = [("KEEP_MSAA".to_owned(), f64::from(u8::from(samples > 1)))].into();
         let pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
             label: Some("размытие при езде"),

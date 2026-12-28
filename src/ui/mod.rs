@@ -1707,6 +1707,14 @@ fn load_forms(path: &std::path::Path) -> HashMap<String, u32> {
 
 /// Строки интерфейса: файлы из `UiStrings.xml` (`pathToUiStrings`) и `strings.xml` карты.
 fn load_strings(game: &Game, level: &str) -> HashMap<String, String> {
+    // `Ui::new` зовут меню, заставка и HUD на каждую карту — строки и иконки те же, кэшируем разобранное.
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<HashMap<(std::path::PathBuf, String, String), HashMap<String, String>>>> = std::sync::OnceLock::new();
+    let resource = game.config_str("ui_pathToResource").unwrap_or("data\\if\\strings\\uiEditStrings.xml").to_string();
+    let list_key = game.config_str("pathToUiStrings").unwrap_or("data\\if\\strings\\UiStrings.xml").to_string();
+    let key = (game.root.clone(), level.to_string(), format!("{resource}|{list_key}"));
+    if let Some(hit) = CACHE.get_or_init(|| std::sync::Mutex::new(HashMap::new())).lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
+        return hit.clone();
+    }
     let mut out = HashMap::new();
     // Строки самой станции окон (`ui_pathToResource`: «OK», «Да», «Нет» у кнопок), потом игры.
     let mut files: Vec<PathBuf> = game_path(game, game.config_str("ui_pathToResource").unwrap_or("data\\if\\strings\\uiEditStrings.xml")).into_iter().collect();
@@ -1726,14 +1734,20 @@ fn load_strings(game: &Game, level: &str) -> HashMap<String, String> {
     // Кроссплатформенный форк: в данных оригинала подпись выхода из игры — «Выйти в Windows»;
     // заменяем на «Выйти из игры» (своя строка движка, переводится в ferrum-machina_strings*.xml).
     out.insert("Quit to Windows".into(), crate::strings::tr("fm.quit_to_desktop").to_string());
+    CACHE.get_or_init(|| std::sync::Mutex::new(HashMap::new())).lock().unwrap_or_else(|e| e.into_inner()).insert(key, out.clone());
     out
 }
 
 /// Иконки интерфейса: `uiicons.xml` (`pathToUiIcons`) перечисляет файлы иконок; у файла карты
 /// (`loadType` `AT_LEVEL_START`) — только иконки текущей карты.
 fn load_icons(game: &Game, level: &str) -> HashMap<String, [Option<PathBuf>; 2]> {
-    let mut out = HashMap::new();
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<HashMap<(std::path::PathBuf, String, String), HashMap<String, [Option<PathBuf>; 2]>>>> = std::sync::OnceLock::new();
     let list = game.config_str("pathToUiIcons").unwrap_or("data\\if\\ico_hd\\uiicons.xml").to_string();
+    let key = (game.root.clone(), level.to_string(), list.clone());
+    if let Some(hit) = CACHE.get_or_init(|| std::sync::Mutex::new(HashMap::new())).lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
+        return hit.clone();
+    }
+    let mut out = HashMap::new();
     let Some(doc) = game_path(game, &list).and_then(|p| xml::load(&p).ok()) else { return out };
     // `ObjectsIcons`: имена с учётом регистра (`Oil` значка орудия и `oil` товара — разные), повтор заменяет прежнюю
     // (`AddIcon`), иконки карты (`AT_LEVEL_START`) ищутся раньше общих.
@@ -1753,6 +1767,7 @@ fn load_icons(game: &Game, level: &str) -> HashMap<String, [Option<PathBuf>; 2]>
             }
         }
     }
+    CACHE.get_or_init(|| std::sync::Mutex::new(HashMap::new())).lock().unwrap_or_else(|e| e.into_inner()).insert(key, out.clone());
     out
 }
 

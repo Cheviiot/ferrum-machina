@@ -467,16 +467,13 @@ impl LightPass {
         };
         let shadow_atlas = atlas("light shadows", TILES_Y);
         let cache = atlas("light shadow cache", (POINT_SHADOWS * 6).div_ceil(TILES_X));
-        let terrain_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("terrain light shadows"),
-            source: wgpu::ShaderSource::Wgsl("
+        let terrain_shader = crate::render::cached_shader_module(device, ("
                 struct Face { vp: mat4x4<f32>, origin: vec4<f32> }
                 @group(0) @binding(0) var<uniform> face: Face;
                 @vertex fn vs(@location(0) p: vec3<f32>) -> @builtin(position) vec4<f32> {
                     return face.vp * vec4<f32>(p - face.origin.xyz, 1.0);
                 }
-            ".into()),
-        });
+            ").to_string());
         let terrain_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("terrain light shadows"), bind_group_layouts: &[face_layout], push_constant_ranges: &[],
         });
@@ -495,7 +492,7 @@ impl LightPass {
             multiview: None,
             cache: None,
         });
-        let blit = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("light blit"), source: wgpu::ShaderSource::Wgsl(BLIT.into()) });
+        let blit = crate::render::cached_shader_module(device, (BLIT).to_string());
         let copy_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("light blit"),
             entries: &[super::texture_entry(0, wgpu::TextureViewDimension::D2, wgpu::TextureSampleType::Depth)],

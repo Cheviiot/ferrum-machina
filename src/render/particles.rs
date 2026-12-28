@@ -349,10 +349,7 @@ impl ParticlePass {
         };
         let shader = crate::render::wgsl::PARTICLES.replace("GLOW_DEPTH_TYPE", depth_type)
             .replace("GLOW_SAMPLE_ARG", sample_arg).replace("GLOW_SAMPLE_INDEX", sample_index);
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("particles"),
-            source: wgpu::ShaderSource::Wgsl(format!("{}\n{shader}", crate::render::wgsl::GLOBALS).into()),
-        });
+        let module = crate::render::cached_shader_module(device, (format!("{}\n{shader}", crate::render::wgsl::GLOBALS)).to_string());
         let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("particles"), bind_group_layouts: &[globals_layout, layout], push_constant_ranges: &[] });
         let glow_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("soft glows"), bind_group_layouts: &[globals_layout, layout, depth_layout], push_constant_ranges: &[] });
         let vertex = wgpu::VertexBufferLayout {

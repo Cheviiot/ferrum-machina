@@ -56,6 +56,9 @@ impl Bindings {
 
     /// Раскладка профиля `profile` в корне `root`.
     pub fn load_for(game: &Game, root: &std::path::Path, profile: Option<&str>) -> Self {
+        // Разбор Lua-раскладки (~0,3 с на Android) кэшируется по содержимому файла: `Bindings::load` зовут
+        // `run`, каждое `Ui::new` (через `impulse_keys`), меню, HUD, мир и скрипты — за запуск 5–10 раз.
+        static CACHE: std::sync::Mutex<Option<std::collections::HashMap<Vec<u8>, Bindings>>> = std::sync::Mutex::new(None);
         let mut files = Vec::new();
         if let Some(profile) = profile {
             files.push(crate::settings::bindings_file(root, profile));
@@ -64,10 +67,20 @@ impl Bindings {
         files.push(game.root.join("data/scripts/defaultkeybindings.lua"));
         for file in files {
             if let Ok(bytes) = std::fs::read(&file) {
+                let cached = {
+                    let mut guard = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+                    guard.get_or_insert_with(Default::default).get(&bytes).cloned()
+                };
+                if let Some(bindings) = cached {
+                    return bindings;
+                }
                 match run(&bytes) {
                     Ok(list) if !list.is_empty() => {
                         println!("раскладка клавиш: {} ({} привязок)", file.display(), list.len());
-                        return Bindings { list };
+                        let bindings = Bindings { list };
+                        let mut guard = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+                        guard.get_or_insert_with(Default::default).insert(bytes, bindings.clone());
+                        return bindings;
                     }
                     Ok(_) => {}
                     Err(e) => eprintln!("раскладка {}: {e}", file.display()),

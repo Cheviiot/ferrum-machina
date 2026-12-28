@@ -1389,6 +1389,26 @@ enum ModelShader {
     Foliage,
 }
 
+/// Кэш скомпилированных модулей шейдеров на устройство: один и тот же WGSL (с общим префиксом `GLOBALS`)
+/// создают многие конвейеры и заново при каждой загрузке карты (`Renderer::new`), а разбор и проверка Naga —
+/// дорогая часть запуска (на Android особенно). Модуль — дешёвая копия указателя wgpu.
+pub(crate) fn cached_shader_module(device: &wgpu::Device, wgsl: String) -> wgpu::ShaderModule {
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+    static CACHE: Mutex<Option<(wgpu::Device, HashMap<String, wgpu::ShaderModule>)>> = Mutex::new(None);
+    let mut guard = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if guard.as_ref().is_none_or(|(d, _)| d != device) {
+        *guard = Some((device.clone(), HashMap::new()));
+    }
+    let (_, map) = guard.as_mut().expect("кэш шейдеров");
+    if let Some(m) = map.get(&wgsl) {
+        return m.clone();
+    }
+    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: None, source: wgpu::ShaderSource::Wgsl(wgsl.clone().into()) });
+    map.insert(wgsl, module.clone());
+    module
+}
+
 fn pipeline(device: &wgpu::Device, format: wgpu::TextureFormat, samples: u32, spec: PipelineSpec) -> wgpu::RenderPipeline {
     let a2c = spec.coverage == Some(true) && samples > 1;
     let mut constants: HashMap<String, f64> = spec.coverage.map(|_| ("A2C".to_string(), a2c as u8 as f64)).into_iter().collect();
@@ -1404,10 +1424,7 @@ fn pipeline(device: &wgpu::Device, format: wgpu::TextureFormat, samples: u32, sp
         write_mask: wgpu::ColorWrites::ALL,
     })];
     let options = wgpu::PipelineCompilationOptions { constants: &constants, ..Default::default() };
-    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-        label: Some(spec.label),
-        source: wgpu::ShaderSource::Wgsl(format!("{}\n{}", crate::render::wgsl::GLOBALS, spec.source).into()),
-    });
+    let module = crate::render::cached_shader_module(device, (format!("{}\n{}", crate::render::wgsl::GLOBALS, spec.source)).to_string());
     let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some(spec.label),
         bind_group_layouts: spec.layouts,
@@ -2070,10 +2087,7 @@ impl Renderer {
             ],
         });
         let (shadow_pipeline, shadow_thin_pipeline, shadow_depth_pipeline) = {
-            let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some("shadow"),
-                source: wgpu::ShaderSource::Wgsl(format!("{}\n{}", crate::render::wgsl::GRASSPRESS, crate::render::wgsl::SHADOW).into()),
-            });
+            let module = crate::render::cached_shader_module(&device, format!("{}\n{}", crate::render::wgsl::GRASSPRESS, crate::render::wgsl::SHADOW));
             let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("shadow"),
                 bind_group_layouts: &[&cascade_layout, &material_layout],
@@ -4295,8 +4309,15 @@ impl Renderer {
         self.post_frame = self.post.game_frame(now, self.graphics.bloom != 0, death_screen);
     }
 
-    pub fn for_level(&self, game: &Game, level: &Level, fog: (f32, f32)) -> Result<Self> {
+    pub fn for_level(&mut self, game: &Game, level: &Level, fog: (f32, f32)) -> Result<Self> {
+        // Текстуры интерфейса (меню, HUD, подсказки) не зависят от карты: переносим старый `UiPass` с готовым
+        // кэшем в новый `Renderer` (устройство то же). Иначе каждая загрузка карты/сейва заново читает и грузит
+        // ~0,9 с текстур интерфейса на Android. Взамен оставляем в старом пустой `UiPass`.
+        let placeholder = ui::UiPass::new(&self.device, &self.queue, self.format);
+        let old_ui = std::mem::replace(&mut self.ui, placeholder);
         let mut r = Renderer::new(self.device.clone(), self.queue.clone(), self.format, self.size, game, level, fog, self.graphics)?;
+        let fresh = std::mem::replace(&mut r.ui, old_ui);
+        drop(fresh);
         r.collect_effects = self.collect_effects;
         Ok(r)
     }

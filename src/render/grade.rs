@@ -177,7 +177,7 @@ fn scene_texture(device: &wgpu::Device, width: u32, height: u32) -> wgpu::Textur
 
 impl GradePass {
     pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat, width: u32, height: u32) -> Self {
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("grade"), source: wgpu::ShaderSource::Wgsl(SHADER.into()) });
+        let module = crate::render::cached_shader_module(device, (SHADER).to_string());
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("grade"),
             entries: &[

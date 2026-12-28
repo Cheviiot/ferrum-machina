@@ -576,34 +576,48 @@ fn copy_bundled_game(
         manifest.take(16 * 1024 * 1024).read_to_string(&mut list)?;
         eprintln!("Ferrum Machina: распаковка встроенных данных игры (assets/game) → {}", target.display());
         android_toast("Ferrum Machina: первый запуск — распаковка данных игры…");
+        let lines: Vec<&str> = list.lines().map(str::trim).filter(|l| !l.is_empty() && !l.contains("..")).collect();
+        if lines.is_empty() {
+            return Ok((0, 0));
+        }
+        // Несколько потоков: распаковка 8000 файлов/1,1 ГБ в один поток занимала ~6 с на эмуляторе.
+        // AAssetManager потокобезопасен (`Send + Sync`); каждый файл пишется независимо.
+        let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).clamp(1, 8).min(lines.len());
+        let chunk = lines.len().div_ceil(threads);
+        let worker = |part: &[&str]| -> std::io::Result<(u64, u64)> {
+            let (mut count, mut skipped) = (0u64, 0u64);
+            for rel in part {
+                let rel = rel.trim_start_matches('/');
+                let to = target.join(rel);
+                if to.exists() {
+                    continue;
+                }
+                let Ok(asset_name) = CString::new(format!("game/{rel}")) else { skipped += 1; continue };
+                let Some(mut asset) = assets.open(&asset_name) else {
+                    eprintln!("Ferrum Machina: нет в APK assets/game/{rel} — пропуск");
+                    skipped += 1;
+                    continue;
+                };
+                if let Some(parent) = to.parent() {
+                    std::fs::create_dir_all(parent)?;
+                }
+                let mut out = std::io::BufWriter::new(std::fs::File::create(&to)?);
+                std::io::copy(&mut asset, &mut out)?;
+                use std::io::Write;
+                out.flush()?;
+                count += 1;
+            }
+            Ok((count, skipped))
+        };
         let (mut count, mut skipped) = (0u64, 0u64);
-        for line in list.lines() {
-            let rel = line.trim().trim_start_matches('/');
-            if rel.is_empty() || rel.contains("..") {
-                continue;
-            }
-            let to = target.join(rel);
-            if to.exists() {
-                continue;
-            }
-            let Ok(asset_name) = CString::new(format!("game/{rel}")) else { skipped += 1; continue };
-            let Some(mut asset) = assets.open(&asset_name) else {
-                // Например, папки с именем на `_` aapt2 в APK не кладёт — список собирает make-bundle-assets.py без них.
-                eprintln!("Ferrum Machina: нет в APK assets/game/{rel} — пропуск");
-                skipped += 1;
-                continue;
-            };
-            if let Some(parent) = to.parent() {
-                std::fs::create_dir_all(parent)?;
-            }
-            let mut out = std::io::BufWriter::new(std::fs::File::create(&to)?);
-            std::io::copy(&mut asset, &mut out)?;
-            use std::io::Write;
-            out.flush()?;
-            count += 1;
-            if count % 1000 == 0 {
-                eprintln!("Ferrum Machina: распаковано файлов: {count}");
-            }
+        let results: Vec<std::io::Result<(u64, u64)>> = std::thread::scope(|scope| {
+            let handles: Vec<_> = lines.chunks(chunk).map(|part| scope.spawn(move || worker(part))).collect();
+            handles.into_iter().map(|h| h.join().unwrap_or_else(|_| Err(std::io::Error::other("поток распаковки упал")))).collect()
+        });
+        for r in results {
+            let (c, s) = r?;
+            count += c;
+            skipped += s;
         }
         Ok((count, skipped))
     };
@@ -1919,7 +1933,7 @@ impl App {
         window.set_cursor_visible(false);
         // Шрифты Windows — растром под экран (#96), до сборки меню и интерфейса езды.
         ui::text::set_screen_height(height);
-        let mut menu = ui::menu::Menu::new(&self.game, settings, input::Bindings::load(&self.game));
+        let mut menu = ui::menu::Menu::new(&self.game, settings, self.bindings.clone());
         let mut modes: Vec<(u32, u32)> = window.current_monitor().map(|m| m.video_modes().map(|v| (v.size().width, v.size().height)).collect()).unwrap_or_default();
         modes.sort();
         modes.dedup();
@@ -2026,7 +2040,9 @@ impl App {
                     show_standing(game, level, &mut renderer, false);
                 }
                 let hud = drive.as_ref().map(|_| ui::hud::Hud::new(game, &level.name));
-                preload_interface(game, &mut renderer, self.menu.as_ref(), hud.as_ref().zip(drive.as_ref()));
+                // В главном меню HUD не рисуется: его 1600+ путей текстур (~0,2 с на Android) не грузим до игры.
+                let preload_hud = if main_menu { None } else { hud.as_ref().zip(drive.as_ref()) };
+                preload_interface(game, &mut renderer, self.menu.as_ref(), preload_hud);
                 loading::put(100, "InitWorld");
                 Ok((renderer, drive, camera, hud))
             },
@@ -3976,7 +3992,8 @@ fn load_game(game: &Game, renderer: &mut Renderer, dir: &std::path::Path, fog: (
     level::set_scene(&map_dir, Some(saved.scene.clone()));
     let built = (|| -> Result<(Level, Drive)> {
         let level = Level::load(game, &saved.map).with_context(|| format!("карта {}", saved.map))?;
-        *renderer = renderer.for_level(game, &level, fog)?;
+        let next = renderer.for_level(game, &level, fog)?;
+        *renderer = next;
         stage_world();
         let mut drive = Drive::new(game, &level, renderer, None, &outfit).ok_or_else(|| anyhow::anyhow!("в сейве нет машины игрока"))?;
         drive.forget_outfit();
@@ -4234,7 +4251,8 @@ fn next_map(game: &Game, renderer: &mut Renderer, carry: drive::Carry, fog: (f32
             level.player = car.map(|e| level::PlayerStart { headlights: false, prototype: e.prototype.clone(), pos: e.pos, rot: e.rot, belong: e.belong, name: e.name.clone(), parts: Vec::new(), health: None, wreck: None, absent: Vec::new(), absent_wheels: Vec::new(), id: Some(e.id), anims: Vec::new(), actions: Default::default(), groups: Vec::new(), durability: Vec::new(), path: None, motion: None });
         }
     }
-    *renderer = renderer.for_level(game, &level, fog)?;
+    let next_renderer = renderer.for_level(game, &level, fog)?;
+    *renderer = next_renderer;
     stage_world();
     let mut drive = Drive::new(game, &level, renderer, None, &drive::Outfit::default()).ok_or_else(|| anyhow::anyhow!("на карте {name} нет машины игрока"))?;
     stage_init();

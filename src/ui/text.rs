@@ -99,14 +99,28 @@ pub fn draw_char(font: &Font, c: char, x: f32, y: f32, color: u32, out: &mut Vec
 /// Шрифты по номерам `fonts.xml`.
 pub fn load_fonts(game: &Game) -> Vec<Font> {
     let path = game.config_str("ui_pathToFonts").map(str::to_string).unwrap_or_else(|| "data\\if\\fonts\\fonts.xml".into());
-    let Some(doc) = super::game_path(game, &path).and_then(|p| xml::load(&p).ok()) else {
+    let schema = game.config_str("ui_pathToSchema").map(str::to_string).unwrap_or_else(|| "data\\if\\frames\\uiSchema2.xml".into());
+    // Разбор `fonts.xml` (тысячи знаков) и схемы шрифтов не зависит от окна/карты: `Ui::new` строит меню,
+    // HUD и заставку за запуск и загрузку карты по нескольку раз — берём готовый список.
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<HashMap<(PathBuf, String, String), Vec<Font>>>> = std::sync::OnceLock::new();
+    let key = (game.root.clone(), path.clone(), schema);
+    if let Some(hit) = CACHE.get_or_init(|| std::sync::Mutex::new(HashMap::new())).lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
+        return hit.clone();
+    }
+    let loaded = load_fonts_now(game, &path);
+    CACHE.get_or_init(|| std::sync::Mutex::new(HashMap::new())).lock().unwrap_or_else(|e| e.into_inner()).insert(key, loaded.clone());
+    loaded
+}
+
+fn load_fonts_now(game: &Game, path: &str) -> Vec<Font> {
+    let Some(doc) = super::game_path(game, path).and_then(|p| xml::load(&p).ok()) else {
         println!("интерфейс: не прочитан {path}");
         return Vec::new();
     };
     let mut out = Vec::new();
     for item in doc.children_named("Item") {
         let Some(file) = item.attr("file").and_then(|f| super::game_path(game, f)) else { continue };
-        let size = crate::formats::dds::load(&file).map(|t| (t.width as f32, t.height as f32)).unwrap_or((256.0, 256.0));
+        let size = crate::formats::dds::dims(&file).map(|(w, h)| (w as f32, h as f32)).unwrap_or((256.0, 256.0));
         let num = |k: &str| item.attr(k).and_then(|v| v.trim().parse::<f32>().ok()).unwrap_or(0.0);
         let bitmap = Some((item.attr("name").unwrap_or("").to_string(), num("height"), num("heightVirtual")));
         let mut glyphs = HashMap::new();

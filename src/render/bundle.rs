@@ -153,10 +153,7 @@ mod tests {
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: None, entries: &[] });
         let group = || device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &layout, entries: &[] });
         let (bind, material, other_material) = (group(), group(), group());
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: None,
-            source: wgpu::ShaderSource::Wgsl("@vertex fn vs() -> @builtin(position) vec4<f32> { return vec4<f32>(0.0); }".into()),
-        });
+        let shader = crate::render::cached_shader_module(&device, "@vertex fn vs() -> @builtin(position) vec4<f32> { return vec4<f32>(0.0); }".to_string());
         let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: None,
             layout: Some(&device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
