@@ -349,9 +349,9 @@ impl PostEffects {
     /// `PostEffectManager::Initialize`: `data/PostEffects.xml`; нет файла — постэффектов нет, переменные начальные.
     pub fn load(root: &Path) -> PostEffects {
         let path = root.join("data/PostEffects.xml");
-        let pristine = match xml::load(&path) {
+        let pristine = match xml::load_shared(&path) {
             Ok(doc) => {
-                let effects = if doc.name.eq_ignore_ascii_case("Effects") { Some(&doc) } else { doc.child("Effects") };
+                let effects = if doc.name.eq_ignore_ascii_case("Effects") { Some(doc.as_ref()) } else { doc.child("Effects") };
                 effects.map(load).unwrap_or_default()
             }
             Err(e) => {

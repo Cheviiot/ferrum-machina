@@ -152,7 +152,7 @@ impl Library {
             }
         }
         let mut actions: HashMap<String, Vec<Vec<LpEffect>>> = HashMap::new();
-        if let Ok(doc) = xml::load(&game.root.join("data/models/animmodels.xml")) {
+        if let Ok(doc) = xml::load_shared(&game.root.join("data/models/animmodels.xml")) {
             for m in doc.children_named("model") {
                 let Some(id) = m.attr("id") else { continue };
                 let id = id.trim().to_ascii_lowercase();

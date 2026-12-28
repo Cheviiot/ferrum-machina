@@ -2958,7 +2958,7 @@ impl Script {
             sh.passmap = crate::squad::PassMap::load(&crate::level::map_file(map_dir, "passmap.raw"), size, cell);
         }
         // Квесты (`Server::Init`): описания из `Quests` в `globalproperties.xml`.
-        let quests_path = xml::load(&root.join("data/gamedata/globalproperties.xml"))
+        let quests_path = xml::load_shared(&root.join("data/gamedata/globalproperties.xml"))
             .ok()
             .and_then(|d| find_attr(&d, "Quests"))
             .unwrap_or_else(|| "data/gamedata/Quests.xml".into());

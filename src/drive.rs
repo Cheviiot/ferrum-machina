@@ -3148,7 +3148,7 @@ impl Drive {
             wander_inside: HashSet::new(),
             wander_pending: HashMap::new(),
             convoy_pending: HashMap::new(),
-            moveout: crate::formats::xml::load(&game.root.join("data/gamedata/globalproperties.xml"))
+            moveout: crate::formats::xml::load_shared(&game.root.join("data/gamedata/globalproperties.xml"))
                 .ok()
                 .and_then(|d| d.child("Caravans").and_then(|c| c.attr_f32("DistanceFromPlayerToMoveout")))
                 .unwrap_or(300.0),

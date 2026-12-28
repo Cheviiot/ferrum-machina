@@ -121,7 +121,7 @@ impl Game {
     pub fn open(root: PathBuf) -> Result<Self> {
         let mut models = HashMap::new();
         let mut looks = HashMap::new();
-        let registry = xml::load(&root.join("data/models/animmodels.xml"))?;
+        let registry = xml::load_shared(&root.join("data/models/animmodels.xml"))?;
         for m in registry.children_named("model") {
             if let (Some(id), Some(file)) = (m.attr("id"), m.attr("file")) {
                 // Повтор id: движок берёт первую запись.
@@ -165,7 +165,7 @@ impl Game {
         // Общие текстуры лежат не рядом с моделью, а по адресу из этого списка; повтор имени
         // перекрывает предыдущую запись.
         let mut textures = HashMap::new();
-        if let Ok(doc) = xml::load(&root.join("data/models/modeltextures.xml")) {
+        if let Ok(doc) = xml::load_shared(&root.join("data/models/modeltextures.xml")) {
             for f in doc.children_named("file") {
                 if let (Some(name), Some(path)) = (f.attr("name"), f.attr("path")) {
                     textures.insert(name.to_ascii_lowercase(), path.to_string());
@@ -175,7 +175,7 @@ impl Game {
         let relations = Relations::load(&root.join("data/gamedata/relationship.xml"));
         let difficulty = Difficulty::load(&root.join("data/gamedata/globalproperties.xml"));
         let death = DeathProps::load(&root.join("data/gamedata/globalproperties.xml"));
-        let article_period = xml::load(&root.join("data/gamedata/globalproperties.xml"))
+        let article_period = xml::load_shared(&root.join("data/gamedata/globalproperties.xml"))
             .ok()
             .and_then(|d| d.child("Articles").and_then(|a| a.attr("DefaultRegenerationTime")).and_then(|v| v.trim().parse().ok()))
             .unwrap_or(100.0);

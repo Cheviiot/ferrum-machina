@@ -192,7 +192,7 @@ impl Manager {
                 season: f("HuntSeasonLength").unwrap_or(0.0),
             };
         }
-        if let Some(p) = xml::load(&game.root.join("data/gamedata/globalproperties.xml"))
+        if let Some(p) = xml::load_shared(&game.root.join("data/gamedata/globalproperties.xml"))
             .ok()
             .and_then(|d| d.child("DynamicQuest").and_then(|n| n.attr_f32("ProbabilityToGenerateDynamicQuestInTown")))
         {

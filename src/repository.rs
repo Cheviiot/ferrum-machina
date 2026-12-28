@@ -450,7 +450,7 @@ impl Catalog {
         if let Ok(doc) = xml::load(&game.root.join("data/gamedata/resourcetypes.xml")) {
             walk(&doc, (0, 0), &mut c.geom);
         }
-        let props = xml::load(&game.root.join("data/gamedata/globalproperties.xml")).ok();
+        let props = xml::load_shared(&game.root.join("data/gamedata/globalproperties.xml")).ok();
         let vec2 = |el: Option<&xml::Element>, attr: &str| el.and_then(|e| e.attr_floats(attr)).filter(|v| v.len() >= 2).map(|v| (v[0] as i32, v[1] as i32));
         if let Some(p) = &props {
             c.max_size = vec2(p.child("IzvratRepository"), "MaxSize").unwrap_or(c.max_size);

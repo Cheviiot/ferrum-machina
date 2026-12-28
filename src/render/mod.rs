@@ -2672,7 +2672,7 @@ impl Renderer {
         // Независимые проходы, конвейеры, текстуры ландшафта и логотипы — параллельно: на Android это ~2,2 с работы
         // одного потока в первой загрузке (создание шейдерных модулей/конвейеров и декодирование текстур), но задачи
         // друг от друга не зависят. Задач больше, чем ядер: тяжёлые (SSR, тени, сцена, частицы, вода) не ждут друг друга.
-        let (ssr, ao, froxel, vclouds, god_rays, contour, mut light_pass, post_pass, film, grade, ui, terrain_shadow, water_reflection, water, refraction, env_cube, shadow_pipes, scene_pipes, mut particle_pass, tile_index, heights, terrain_vertices, terrain_indices, terrain_chunks, puddle_basins, tile_array, ray, missing_tex, logos, belong_logos, grass_kinds) = std::thread::scope(|scope| {
+        let (ssr, ao, froxel, vclouds, god_rays, contour, mut light_pass, post_pass, film, grade, ui, terrain_shadow, water_reflection, water, refraction, env_cube, shadow_pipes, scene_pipes, mut particle_pass, tile_index, heights, terrain_vertices, terrain_indices, terrain_chunks, puddle_basins, tile_array, ray, missing_tex, logos, belong_logos, grass_kinds, ground) = std::thread::scope(|scope| {
             let h_ssr = scope.spawn(|| (
                 carried_ssr.take().unwrap_or_else(|| ssr::SsrPass::new(&device, samples)),
                 carried_ao.take().unwrap_or_else(|| ao::AoPass::new(&device, samples)),
@@ -2784,6 +2784,8 @@ impl Renderer {
                 (logos, belong_logos)
             }));
             let h_grass = scope.spawn(|| grass::load(game, &level.grass, &level.terrain, &level.roads));
+            // Сетка земли для частиц (дороги по клеткам + копия рельефа/воды) не зависит от GPU — параллельно проходам.
+            let h_ground = scope.spawn(|| crate::particles::Ground::new(level));
             let (ssr, ao) = join_thread(h_ssr, "SSR и AO");
             let (froxel, vclouds, god_rays, contour) = join_thread(h_skyfx, "неба и эффектов");
             let (light_pass, post_pass, film, grade, terrain_shadow) = join_thread(h_light, "света и постэффектов");
@@ -2801,8 +2803,9 @@ impl Renderer {
                 (None, false) => (None, HashMap::new()),
             };
             let grass_kinds = join_thread(h_grass, "травы");
+            let ground = join_thread(h_ground, "земли частиц");
             let ray = rt_supported.then(|| raytrace::RayTrace::new(&device, &queue, [tile_index.clone(), tile_array.clone()]));
-            (ssr, ao, froxel, vclouds, god_rays, contour, light_pass, post_pass, film, grade, ui, terrain_shadow, water_reflection, water, refraction, env_cube, shadow, scene, particle_pass, tile_index, heights, terrain_vertices, terrain_indices, terrain_chunks, puddle_basins, tile_array, ray, missing_tex, logos, belong_logos, grass_kinds)
+            (ssr, ao, froxel, vclouds, god_rays, contour, light_pass, post_pass, film, grade, ui, terrain_shadow, water_reflection, water, refraction, env_cube, shadow, scene, particle_pass, tile_index, heights, terrain_vertices, terrain_indices, terrain_chunks, puddle_basins, tile_array, ray, missing_tex, logos, belong_logos, grass_kinds, ground)
         });
         let mut missing_tex = missing_tex;
         stats.missing_textures.append(&mut missing_tex);
@@ -3281,7 +3284,7 @@ impl Renderer {
             ui: Reusable::new(ui),
             particles: {
                 crate::loading::put(0, "Loading+ParticlesServer");
-                let mut p = crate::particles::Particles::new(game, Some(&game.root.join("data/maps").join(&level.name)), Some(crate::particles::Ground::new(level)));
+                let mut p = crate::particles::Particles::new(game, Some(&game.root.join("data/maps").join(&level.name)), Some(ground));
                 // Частицы обстановки `world.xml` (дым труб, огни): живут всю карту.
                 for (i, (node, at)) in level.particles.iter().enumerate() {
                     p.spawn(game, Some(crate::particles::WORLD_KEYS + i as u64), std::slice::from_ref(node), *at, false);

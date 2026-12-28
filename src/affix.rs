@@ -300,7 +300,7 @@ impl Affixes {
     /// класса `AffixGenerator`.
     pub fn load(game: &Game, resources: &crate::generator::Resources) -> Self {
         let mut a = Affixes { price_coeff: 1.0, ..Default::default() };
-        let props = xml::load(&game.root.join("data/gamedata/globalproperties.xml")).ok();
+        let props = xml::load_shared(&game.root.join("data/gamedata/globalproperties.xml")).ok();
         let find = |name: &str| props.as_ref().and_then(|p| find_attr(p, name));
         if let Some(v) = find("Property2PriceCoeff").and_then(|v| v.trim().parse().ok()) {
             a.price_coeff = v;

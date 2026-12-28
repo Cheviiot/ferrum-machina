@@ -120,6 +120,9 @@ pub fn warm(root: &std::path::Path) {
     ONCE.call_once(move || {
         let _ = std::thread::Builder::new().name("прогрев файлов".into()).spawn(move || {
             quiet_thread();
+            // Не конкурируем с загрузкой меню/карты: чтение тысяч файлов в фоне на Android отнимало диск/CPU
+            // у критического пути; прогреваем, когда первый экран уже показан.
+            std::thread::sleep(std::time::Duration::from_millis(2000));
             // Стек: последнее читается первым.
             let mut stack: Vec<std::path::PathBuf> = ["vehicles", "guns", "ammo", "textures", "goods", "gadgets", "questitems", "masks"].iter().map(|d| root.join("data/models").join(d)).collect();
             stack.push(root.join("data/if"));

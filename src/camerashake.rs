@@ -22,7 +22,7 @@ pub struct Shake {
 
 impl Shake {
     pub fn load(game: &Game) -> Self {
-        let doc = xml::load(&game.root.join("data/gamedata/globalproperties.xml")).ok();
+        let doc = xml::load_shared(&game.root.join("data/gamedata/globalproperties.xml")).ok();
         let node = doc.as_ref().and_then(|d| d.child("CameraController"));
         let value = |name, default| node.and_then(|n| n.attr(name)).and_then(|v| v.parse().ok()).unwrap_or(default);
         Self {

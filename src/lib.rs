@@ -1956,12 +1956,13 @@ impl App {
         });
         let (instance, surface, adapter, device, queue) = gpu?;
         render::init_pipeline_cache(&device, &adapter, &self.game.root);
-        let mut modes: Vec<(u32, u32)> = window.current_monitor().map(|m| m.video_modes().map(|v| (v.size().width, v.size().height)).collect()).unwrap_or_default();
+        let monitor = window.current_monitor();
+        let mut modes: Vec<(u32, u32)> = monitor.as_ref().map(|m| m.video_modes().map(|v| (v.size().width, v.size().height)).collect()).unwrap_or_default();
         modes.sort();
         modes.dedup();
         menu.modes = modes;
         // Частота монитора — предел ползунков ограничителя кадров (issue #26).
-        if let Some(mhz) = window.current_monitor().and_then(|m| m.refresh_rate_millihertz()) {
+        if let Some(mhz) = monitor.as_ref().and_then(|m| m.refresh_rate_millihertz()) {
             menu.set_refresh_rate((mhz + 500) / 1000);
         }
         if self.args.menu {
