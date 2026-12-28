@@ -38,7 +38,8 @@ pub struct Audio {
     /// Скрипт главного меню может подменить музыку карты до показа титров.
     menu_track: Option<String>,
     /// Заготовки эффектов и живые узлы звука эффектов: события рендера, разовые эффекты боя, моторы машин.
-    effects: Library,
+    /// Общая на запуск (`effects::Library::shared`): та же, что у рендера.
+    effects: std::sync::Arc<Library>,
     nodes: HashMap<u64, FxNode>,
     /// Модель → прикреплённые звуковые узлы, включая отпущенные доигрывать.
     children: HashMap<usize, HashSet<u64>>,
@@ -89,16 +90,35 @@ const UI_SAME_SOUND: std::time::Duration = std::time::Duration::from_millis(60);
 
 impl Audio {
     pub fn new(game: &Game, settings: &Settings) -> Audio {
-        let mut controls = HashMap::new();
-        if let Ok(doc) = crate::formats::xml::load_shared(&game.root.join("data/if/frames/uiSchema2.xml")) {
-            let schema = doc.child("schema").unwrap_or(&doc);
-            for s in schema.children_named("Sounds").flat_map(|n| n.children_named("SoundInfo")) {
-                let (Some(name), Some(file)) = (s.attr("Name").map(str::trim).filter(|v| !v.is_empty()), s.attr("File").map(str::trim).filter(|v| !v.is_empty())) else { continue };
-                let looped = s.attr("Looped").is_some_and(|v| matches!(v.trim(), "1" | "true"));
-                controls.entry(name.to_string()).or_insert((game.resolve(file), looped));
-            }
-        }
-        let mut a = Audio { sound: Sound::new(game, Some(&settings.audio_device)), music: Music::new(game), controls, channels: HashMap::new(), ui_voices: HashMap::new(), blocks: Vec::new(), town: None, paused: false, inactive: false, video: false, credits: false, menu_track: None, effects: Library::load(game), nodes: HashMap::new(), children: HashMap::new(), next_once: ONCE_KEYS, seed: 1, recharge: None, voice: None, world_done: Default::default(), radio: crate::radio::Radio::new(game), debug_clock: 0.0, mute_world: false };
+        // Всё, что читает XML/библиотеки (SoundGroups, sounds, music, effects, radio, схема звуков UI), не зависит
+        // друг от друга и читается параллельно — на Poco один только разбор звуковых XML занимал 0,1–0,25 с.
+        // Открытие устройства вывода ушло в фон (`Sound::from_data` → поток «звук»): cpal/AAudio на Poco ~0,2–0,5 с.
+        let (controls, sound_data, music, effects, radio) = std::thread::scope(|scope| {
+            let h_controls = scope.spawn(|| {
+                let mut controls = HashMap::new();
+                if let Ok(doc) = crate::formats::xml::load_shared(&game.root.join("data/if/frames/uiSchema2.xml")) {
+                    let schema = doc.child("schema").unwrap_or(&doc);
+                    for s in schema.children_named("Sounds").flat_map(|n| n.children_named("SoundInfo")) {
+                        let (Some(name), Some(file)) = (s.attr("Name").map(str::trim).filter(|v| !v.is_empty()), s.attr("File").map(str::trim).filter(|v| !v.is_empty())) else { continue };
+                        let looped = s.attr("Looped").is_some_and(|v| matches!(v.trim(), "1" | "true"));
+                        controls.entry(name.to_string()).or_insert((game.resolve(file), looped));
+                    }
+                }
+                controls
+            });
+            let h_sound = scope.spawn(|| Sound::load_data(game));
+            let h_music = scope.spawn(|| Music::new(game));
+            let h_effects = scope.spawn(|| Library::shared(game));
+            let h_radio = scope.spawn(|| crate::radio::Radio::new(game));
+            let controls = h_controls.join().unwrap_or_else(|_| std::panic::resume_unwind(Box::new("поток звука: схема интерфейса")));
+            let sound = h_sound.join().unwrap_or_else(|_| std::panic::resume_unwind(Box::new("поток звука: звуки")));
+            let music = h_music.join().unwrap_or_else(|_| std::panic::resume_unwind(Box::new("поток звука: музыка")));
+            let effects = h_effects.join().unwrap_or_else(|_| std::panic::resume_unwind(Box::new("поток звука: эффекты")));
+            let radio = h_radio.join().unwrap_or_else(|_| std::panic::resume_unwind(Box::new("поток звука: радио")));
+            (controls, sound, music, effects, radio)
+        });
+        let sound = Sound::from_data(game, sound_data, Some(&settings.audio_device));
+        let mut a = Audio { sound, music, controls, channels: HashMap::new(), ui_voices: HashMap::new(), blocks: Vec::new(), town: None, paused: false, inactive: false, video: false, credits: false, menu_track: None, effects, nodes: HashMap::new(), children: HashMap::new(), next_once: ONCE_KEYS, seed: 1, recharge: None, voice: None, world_done: Default::default(), radio, debug_clock: 0.0, mute_world: false };
         a.apply_volumes(game, settings);
         a
     }

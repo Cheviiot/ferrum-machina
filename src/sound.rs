@@ -356,10 +356,36 @@ impl Mixer {
     }
 }
 
+/// Поток вывода звука: `cpal::Stream` на Android не `Send` (сырой указатель), поэтому поток создаётся и живёт
+/// в отдельном потоке, а `Sound` держит только канал остановки и `JoinHandle`. Открытие устройства AAudio
+/// занимает ~0,2–0,5 с на Poco — в фоне оно не задерживает запуск игры и идёт одновременно с загрузкой мира.
+struct StreamThread {
+    stop: Option<std::sync::mpsc::Sender<()>>,
+    join: Option<std::thread::JoinHandle<()>>,
+    gen: u64,
+}
+
+impl Drop for StreamThread {
+    fn drop(&mut self) {
+        self.stop.take();
+        if let Some(join) = self.join.take() {
+            let _ = join.join();
+        }
+    }
+}
+
+/// Данные звуковой системы из XML (без открытия устройства): читаются параллельно с меню и остальным звуком.
+pub struct SoundData {
+    groups: Vec<Group>,
+    group_ids: HashMap<String, usize>,
+    items: HashMap<String, Item>,
+}
+
 /// Звуковая система.
 pub struct Sound {
     mixer: Option<Arc<Mutex<Mixer>>>,
-    _stream: Option<cpal::Stream>,
+    stream: Option<StreamThread>,
+    stream_gen: u64,
     /// Звук включён (`snd_Enable` и окно), и устройство вывода, которое просили (пусто — системное по умолчанию).
     on: bool,
     device: String,
@@ -385,10 +411,88 @@ fn music_ahead(rate: u32, channels: u16) -> usize {
     rate as usize * channels.max(1) as usize
 }
 
+/// Создать поток вывода на устройстве с уже готовым микшером; ошибка — текстом (как раньше `eprintln!`).
+fn build_stream(device: &cpal::Device, mixer: Arc<Mutex<Mixer>>) -> Result<(cpal::Stream, u32, usize), String> {
+    use cpal::traits::{DeviceTrait, StreamTrait};
+    let config = device.default_output_config().map_err(|e| e.to_string())?;
+    let channels = config.channels() as usize;
+    let rate = config.sample_rate().0;
+    mixer.lock().unwrap().rate = rate;
+    let m = mixer;
+    let err = |e| eprintln!("звук: {e}");
+    let stream = match config.sample_format() {
+        cpal::SampleFormat::F32 => device.build_output_stream(&config.into(), move |out: &mut [f32], _| m.lock().unwrap().render(out, channels), err, None),
+        cpal::SampleFormat::I16 => {
+            let mut tmp = Vec::new();
+            device.build_output_stream(
+                &config.into(),
+                move |out: &mut [i16], _| {
+                    tmp.resize(out.len(), 0.0);
+                    m.lock().unwrap().render(&mut tmp, channels);
+                    for (o, s) in out.iter_mut().zip(&tmp) {
+                        *o = (s * 32767.0) as i16;
+                    }
+                },
+                err,
+                None,
+            )
+        }
+        f => return Err(format!("формат вывода {f:?} не поддержан")),
+    }
+    .map_err(|e| e.to_string())?;
+    stream.play().map_err(|e| e.to_string())?;
+    Ok((stream, rate, channels))
+}
+
+/// Поток вывода: находит устройство, запускает AAudio/cpal-поток с микшером и держит его до сигнала остановки.
+fn stream_thread(mixer: Arc<Mutex<Mixer>>, name: String, stop: std::sync::mpsc::Receiver<()>) {
+    use cpal::traits::{DeviceTrait, HostTrait};
+    let host = cpal::default_host();
+    let named = if name.is_empty() { None } else { host.output_devices().ok().and_then(|mut all| all.find(|d| d.name().is_ok_and(|n| n == name))) };
+    if !name.is_empty() && named.is_none() {
+        eprintln!("звук: устройства «{name}» нет — системное по умолчанию");
+    }
+    let fallback = || host.default_output_device();
+    let mut attempts: Vec<cpal::Device> = Vec::new();
+    if let Some(device) = named.clone() {
+        attempts.push(device);
+    }
+    if let Some(device) = fallback() {
+        if !attempts.iter().any(|d| d.name().ok() == device.name().ok()) {
+            attempts.push(device);
+        }
+    }
+    if attempts.is_empty() {
+        eprintln!("звук: нет устройства вывода");
+        return;
+    }
+    let mut opened = None;
+    for device in &attempts {
+        match build_stream(device, mixer.clone()) {
+            Ok((stream, rate, channels)) => {
+                println!("звук: {}, {rate} Гц, каналов {channels}", device.name().unwrap_or_default());
+                opened = Some(stream);
+                break;
+            }
+            Err(e) => eprintln!("звук: {e}"),
+        }
+    }
+    let Some(stream) = opened else { return };
+    // Стоим, пока поток нужен: `Sound` держит `Sender`; смена устройства/фон/выход роняют его — поток закрывается.
+    let _ = stop.recv();
+    drop(stream);
+}
+
 impl Sound {
     /// `CM3DSoundManager::Init` и `Sound3DServer`: группы из `SoundGroups.xml`, звуки из `sounds.xml`; `device` —
     /// открыть устройство вывода с этим именем (пусто — системное по умолчанию), `None` — без звука.
     pub fn new(game: &Game, device: Option<&str>) -> Sound {
+        let data = Self::load_data(game);
+        Self::from_data(game, data, device)
+    }
+
+    /// Группы и звуки из XML — отдельно от открытия устройства, чтобы читать их в своём потоке.
+    pub fn load_data(game: &Game) -> SoundData {
         let mut groups = Vec::new();
         let path = game.config_str("snd_pathToSoundGroups").unwrap_or("data\\sounds\\SoundGroups.xml").to_string();
         if let Ok(doc) = crate::formats::xml::load_shared(&game.resolve(&path)) {
@@ -412,7 +516,12 @@ impl Sound {
                 items.insert(id.to_ascii_lowercase(), Item { files, group });
             }
         }
-        let mut s = Sound { mixer: None, _stream: None, on: false, device: String::new(), groups, group_ids, items, cache: HashMap::new(), loader: None, next_id: 1, music: None, next_music: None, fade: None, max_music: 255, fade_time: 2.0, music_src: None };
+        SoundData { groups, group_ids, items }
+    }
+
+    /// Собрать звуковую систему из готовых XML-данных; устройство вывода открывается в фоновом потоке.
+    pub fn from_data(game: &Game, data: SoundData, device: Option<&str>) -> Sound {
+        let mut s = Sound { mixer: None, stream: None, stream_gen: 0, on: false, device: String::new(), groups: data.groups, group_ids: data.group_ids, items: data.items, cache: HashMap::new(), loader: None, next_id: 1, music: None, next_music: None, fade: None, max_music: 255, fade_time: 2.0, music_src: None };
         if let Some(name) = device {
             if game.config_str("snd_Enable").is_none_or(|v| v.trim().eq_ignore_ascii_case("true") || v.trim() == "1") {
                 s.on = true;
@@ -425,75 +534,31 @@ impl Sound {
     /// Сменить устройство вывода на ходу (своё, у FMOD 3 оригинала выбора нет — решение пользователя 21.11.2026,
     /// №322): микшер с голосами, музыкой и громкостями тот же, новым становится только поток вывода. Пусто — системное.
     pub fn set_device(&mut self, name: &str) {
-        if self.on && (name != self.device || self._stream.is_none()) {
+        if self.on && (name != self.device || self.stream.is_none()) {
             self.open_device(name);
         }
     }
 
-    /// Открыть устройство `name` (нет такого — системное по умолчанию). Прежний поток закрывается до нового: оба
-    /// разом звали бы `render` одного микшера и вели голоса вдвое быстрее.
+    /// Открыть устройство `name` (нет такого — системное по умолчанию) в фоновом потоке. Прежний поток
+    /// закрывается и дожидается до нового: оба разом звали бы `render` одного микшера и вели голоса вдвое быстрее.
     fn open_device(&mut self, name: &str) {
-        use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-        self._stream = None;
+        self.stream = None;
         self.device = name.to_string();
-        let host = cpal::default_host();
-        let named = if name.is_empty() { None } else { host.output_devices().ok().and_then(|mut all| all.find(|d| d.name().is_ok_and(|n| n == name))) };
-        if !name.is_empty() && named.is_none() {
-            eprintln!("звук: устройства «{name}» нет — системное по умолчанию");
-        }
-        let Some(device) = named.or_else(|| host.default_output_device()) else {
-            eprintln!("звук: нет устройства вывода");
-            return;
-        };
-        let Ok(config) = device.default_output_config() else { return };
-        let channels = config.channels() as usize;
-        let rate = config.sample_rate().0;
-        // Частота устройства нужна микшеру только в `render` (шаг голоса — частота образца к ней).
         let mixer = match &self.mixer {
-            Some(m) => {
-                m.lock().unwrap().rate = rate;
-                m.clone()
-            }
-            None => Arc::new(Mutex::new(Mixer { rate, voices: Vec::new(), groups: self.groups.clone(), listener: (Vec3::ZERO, Vec3::Z, Vec3::Y), all_paused: false })),
-        };
-        let m = mixer.clone();
-        let err = |e| eprintln!("звук: {e}");
-        let stream = match config.sample_format() {
-            cpal::SampleFormat::F32 => device.build_output_stream(&config.into(), move |out: &mut [f32], _| m.lock().unwrap().render(out, channels), err, None),
-            cpal::SampleFormat::I16 => {
-                let mut tmp = Vec::new();
-                device.build_output_stream(
-                    &config.into(),
-                    move |out: &mut [i16], _| {
-                        tmp.resize(out.len(), 0.0);
-                        m.lock().unwrap().render(&mut tmp, channels);
-                        for (o, s) in out.iter_mut().zip(&tmp) {
-                            *o = (s * 32767.0) as i16;
-                        }
-                    },
-                    err,
-                    None,
-                )
-            }
-            f => {
-                eprintln!("звук: формат вывода {f:?} не поддержан");
-                return;
+            Some(m) => m.clone(),
+            None => {
+                let m = Arc::new(Mutex::new(Mixer { rate: 44_100, voices: Vec::new(), groups: self.groups.clone(), listener: (Vec3::ZERO, Vec3::Z, Vec3::Y), all_paused: false }));
+                self.mixer = Some(m.clone());
+                m
             }
         };
-        match stream {
-            Ok(st) => {
-                if st.play().is_ok() {
-                    println!("звук: {}, {rate} Гц, каналов {channels}", device.name().unwrap_or_default());
-                    self.mixer = Some(mixer);
-                    self._stream = Some(st);
-                }
-            }
-            Err(e) => eprintln!("звук: {e}"),
-        }
-        // Выбранное не открылось — системное; имя остаётся просьбой, чтобы `set_device` с ним не рвал поток снова.
-        if self._stream.is_none() && !name.is_empty() {
-            self.open_device("");
-            self.device = name.to_string();
+        let (stop, rx) = std::sync::mpsc::channel::<()>();
+        let requested = name.to_string();
+        let thread_mixer = mixer.clone();
+        let join = std::thread::Builder::new().name("звук".into()).spawn(move || stream_thread(thread_mixer, requested, rx)).ok();
+        self.stream_gen += 1;
+        if let Some(join) = join {
+            self.stream = Some(StreamThread { stop: Some(stop), join: Some(join), gen: self.stream_gen });
         }
     }
 
@@ -985,12 +1050,12 @@ mod tests {
         let mut s = Sound::new(&game, Some(""));
         let (Some(mixer), Some(last)) = (s.mixer.clone(), names.last().cloned()) else { return };
         s.set_device(&last);
-        assert!(Arc::ptr_eq(&mixer, s.mixer.as_ref().unwrap()) && s._stream.is_some(), "{last}");
+        assert!(Arc::ptr_eq(&mixer, s.mixer.as_ref().unwrap()) && s.stream.is_some(), "{last}");
         s.set_device("нет такого устройства");
-        assert!(s._stream.is_some() && s.device == "нет такого устройства");
-        let before = s._stream.as_ref().map(|st| st as *const cpal::Stream);
+        assert!(s.stream.is_some() && s.device == "нет такого устройства");
+        let before = s.stream.as_ref().map(|st| st.gen);
         s.set_device("нет такого устройства");
-        assert_eq!(before, s._stream.as_ref().map(|st| st as *const cpal::Stream));
+        assert_eq!(before, s.stream.as_ref().map(|st| st.gen));
         // Звук выключен (`snd_Enable`, прогон без окна) — смена ничего не открывает.
         let mut off = Sound::new(&game, None);
         off.set_device(&last);

@@ -156,6 +156,13 @@ pub struct RayTrace {
     frame: u64,
     /// Ещё не все нужные модели собраны (кадр без части отражений): снимок `--shot` дорисовывает.
     pub pending: bool,
+    /// Сколько треугольников новых BLAS собирать за кадр (адаптивно по времени прошлой сборки): на телефоне
+    /// сборка 400 тыс. треугольников в первом кадре меню занимала ~0,6 с; теперь первый кадр её не делает,
+    /// а следующие набирают по бюджету, не задерживая показ меню.
+    build_budget: u32,
+    /// Сколько моделей максимум собирать за кадр (у каждой свой BLAS и compute-проходы; на Poco сборка
+    /// нескольких моделей за кадр давала заметный скачок кадра).
+    build_models: usize,
     /// Экземпляров в TLAS и собранных моделей — для стенда.
     pub instances: usize,
 }
@@ -268,6 +275,8 @@ impl RayTrace {
             tiles,
             frame: 0,
             pending: false,
+            build_budget: 12_000,
+            build_models: 3,
             instances: 0,
         }
     }
@@ -291,7 +300,10 @@ impl RayTrace {
         let frame = self.frame;
         let t0 = std::time::Instant::now();
         let mut rebind = false;
-        let mut budget = BUILD_TRIS;
+        // Первый кадр после загрузки — без сборки BLAS: меню/карта показываются сразу, лучи догружаются
+        // последующими кадрами. Бюджет треугольников подстраивается под время прошлой сборки (~3–8 мс).
+        let requested_budget = if self.frame == 1 { 0 } else { self.build_budget };
+        let mut budget = requested_budget;
         let mut builds: Vec<(usize, Vec<Part<'_>>)> = Vec::new();
         // Сначала — какие модели нужны и чьих BLAS нет. Экземпляр — номер ключа модели и матрица.
         let near = |c: Vec3, rad: f32| c.distance(eye) <= radius + rad;
@@ -452,6 +464,10 @@ impl RayTrace {
         todo.sort_by_key(|(_, parts)| std::cmp::Reverse(parts.iter().any(|p| p.kind == TERRAIN)));
         self.pending = false;
         for (key, parts) in todo {
+            if builds.len() >= self.build_models {
+                self.pending = true;
+                break;
+            }
             let tris: u32 = parts.iter().map(|p| p.index_count / 3).sum();
             if tris > budget && budget < BUILD_TRIS {
                 self.pending = true;
@@ -473,6 +489,8 @@ impl RayTrace {
             self.cutout_uvs_used = 0;
             self.cutout_textures.clear();
             self.pending = true;
+            self.build_budget = 12_000;
+            self.build_models = 3;
             return false;
         }
         if self.tris_used + new_tris > self.tris_capacity {
@@ -509,6 +527,7 @@ impl RayTrace {
         }
         let mut blas_jobs: Vec<(usize, wgpu::Blas, Vec<wgpu::BlasTriangleGeometrySizeDescriptor>, u32)> = Vec::new();
         let mut keep_parts: Vec<Vec<Part<'_>>> = Vec::new();
+        let build_start = std::time::Instant::now();
         for (key, parts) in builds {
             let base = self.records_cpu.len() as u32;
             let mut sizes = Vec::with_capacity(parts.len());
@@ -623,6 +642,23 @@ impl RayTrace {
             unsafe {
                 encoder.build_acceleration_structures_unsafe_tlas(entries.iter(), std::iter::once(&wgpu::TlasBuildEntry { tlas: &self.tlas, instance_buffer: &self.instance_buffer, instance_count: n as u32 }));
             }
+        }
+        // Бюджет на следующий кадр: укладываемся в ~3–8 мс сборки, иначе режем вдвое; если в бюджет ничего не
+        // влезло — удваиваем, чтобы крупная модель (земля) собралась за конечное число кадров.
+        let build_ms = build_start.elapsed().as_secs_f64() * 1000.0;
+        if new_tris > 0 {
+            if build_ms > 8.0 {
+                self.build_budget = (requested_budget / 2).max(4_000);
+                self.build_models = (self.build_models / 2).max(1);
+            } else if build_ms < 3.0 {
+                self.build_budget = requested_budget.saturating_mul(2).clamp(8_000, BUILD_TRIS);
+                self.build_models = (self.build_models * 2).min(16);
+            } else {
+                self.build_budget = requested_budget.clamp(4_000, BUILD_TRIS);
+            }
+        } else if self.pending {
+            self.build_budget = requested_budget.saturating_mul(2).max(12_000).min(BUILD_TRIS);
+            self.build_models = (self.build_models + 2).min(16);
         }
         if std::env::var("EXM_DEBUG_RT").is_ok() && self.frame % 120 == 0 {
             println!("лучи: экземпляров {n}, моделей {}, rebind {rebind}, сбор {:.3} мс, TLAS {:.3} мс, сборка {:.3} мс", self.entries.len(), (t1 - t0).as_secs_f64() * 1e3, (t2 - t1).as_secs_f64() * 1e3, t2.elapsed().as_secs_f64() * 1e3);

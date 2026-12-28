@@ -1146,6 +1146,9 @@ pub struct Renderer {
 /// (`pipeline_cache_key`) и сохраняются на диск; при следующем запуске компиляция уже готова.
 static PIPELINE_CACHE: std::sync::OnceLock<wgpu::PipelineCache> = std::sync::OnceLock::new();
 static PIPELINE_CACHE_FILE: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+/// Папка кэша разобранных Naga-модулей (та же, что у кэша конвейеров): разбор WGSL в Naga на телефоне
+/// занимает десятки-сотни миллисекунд на модуль и повторялся при каждом запуске.
+static NAGA_CACHE_DIR: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
 
 /// Кэш конвейеров для дескрипторов `create_render_pipeline`/`create_compute_pipeline` (`cache`).
 pub(crate) fn pipeline_cache_ref() -> Option<&'static wgpu::PipelineCache> {
@@ -1159,7 +1162,9 @@ pub fn init_pipeline_cache(device: &wgpu::Device, adapter: &wgpu::Adapter, root:
     }
     let Some(key) = wgpu::util::pipeline_cache_key(&adapter.get_info()) else { return };
     let version = crate::RELEASE.rsplit(' ').next().unwrap_or("cache").replace('.', "_");
-    let path = root.join("shader_cache").join(version).join(format!("{key}.bin"));
+    let dir = root.join("shader_cache").join(version);
+    let path = dir.join(format!("{key}.bin"));
+    let _ = NAGA_CACHE_DIR.set(dir);
     let data = std::fs::read(&path).ok();
     let make = |data: Option<&[u8]>| unsafe {
         device.create_pipeline_cache(&wgpu::PipelineCacheDescriptor { label: Some("pipeline cache"), data, fallback: true })
@@ -1192,6 +1197,77 @@ pub fn save_pipeline_cache() {
     if std::fs::write(&tmp, &data).is_ok() {
         let _ = std::fs::rename(&tmp, path);
     }
+}
+
+const NAGA_CACHE_MAGIC: &[u8; 8] = b"FMNGIR01";
+
+fn fnv1a64(data: &[u8]) -> u64 {
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    for &b in data {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    h
+}
+
+/// Разобрать Naga IR из файла кэша (с проверкой магии, длины и контрольной суммы: битый файл не должен
+/// ронять запуск). `None` — промах/повреждение, тогда WGSL разбирается заново.
+fn load_naga_ir(path: &std::path::Path) -> Option<naga::Module> {
+    let bytes = std::fs::read(path).ok()?;
+    if bytes.len() < 24 || &bytes[..8] != NAGA_CACHE_MAGIC {
+        return None;
+    }
+    let len = usize::try_from(u64::from_le_bytes(bytes[8..16].try_into().ok()?)).ok()?;
+    let checksum = u64::from_le_bytes(bytes[16..24].try_into().ok()?);
+    let data = &bytes[24..];
+    if data.len() != len || fnv1a64(data) != checksum {
+        return None;
+    }
+    bincode::deserialize(data).ok()
+}
+
+/// Сохранить Naga IR на диск атомарно (временный файл с уникальным именем → переименование).
+fn save_naga_ir(path: &std::path::Path, module: &naga::Module) {
+    let Ok(data) = bincode::serialize(module) else { return };
+    let mut out = Vec::with_capacity(24 + data.len());
+    out.extend_from_slice(NAGA_CACHE_MAGIC);
+    out.extend_from_slice(&(data.len() as u64).to_le_bytes());
+    out.extend_from_slice(&fnv1a64(&data).to_le_bytes());
+    out.extend_from_slice(&data);
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = path.with_extension(format!("tmp{}_{seq}", std::process::id()));
+    if std::fs::write(&tmp, &out).is_ok() {
+        let _ = std::fs::rename(&tmp, path);
+    }
+}
+
+/// Создать шейдерный модуль из готового Naga IR; ошибку валидации ловим областью ошибок (битый кэш
+/// не должен паниковать: вызывающий тогда разберёт WGSL заново).
+fn create_module_from_naga(device: &wgpu::Device, module: naga::Module) -> Option<wgpu::ShaderModule> {
+    device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let created = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: None,
+        source: wgpu::ShaderSource::Naga(std::borrow::Cow::Owned(module)),
+    });
+    pollster::block_on(device.pop_error_scope()).is_none().then_some(created)
+}
+
+/// Промах кэша Naga: разобрать WGSL, сохранить IR и создать модуль из него; если разбор/создание не
+/// удались — обычный путь через WGSL (с нормальной диагностикой wgpu).
+fn parse_shader_module(device: &wgpu::Device, pruned: &str, cache_path: Option<&std::path::Path>) -> wgpu::ShaderModule {
+    if let Ok(module) = naga::front::wgsl::parse_str(pruned) {
+        if let Some(path) = cache_path {
+            save_naga_ir(path, &module);
+        }
+        if let Some(m) = create_module_from_naga(device, module) {
+            return m;
+        }
+    }
+    device.create_shader_module(wgpu::ShaderModuleDescriptor { label: None, source: wgpu::ShaderSource::Wgsl(pruned.to_string().into()) })
 }
 
 /// Устройство с поддержкой сжатых текстур; `surface` — если рисуем в окно.
@@ -1856,7 +1932,25 @@ pub(crate) fn cached_shader_module(device: &wgpu::Device, wgsl: String) -> wgpu:
     // разбирает весь текст модуля. Убираем объявления, недостижимые из точек входа этого шейдера (по ссылкам имён).
     let pruned = prune_wgsl(&wgsl);
     // Создание модуля (разбор WGSL в Naga) — вне блокировки: параллельные потоки компилируют разные шейдеры разом.
-    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: None, source: wgpu::ShaderSource::Wgsl(pruned.into()) });
+    // Разобранный Naga IR кэшируется на диске: на ARM-телефоне разбор крупных WGSL повторялся при каждом
+    // запуске и занимал основную часть оставшегося времени `Renderer::new` (кэш конвейеров Vulkan экономит
+    // компиляцию драйвера, но не разбор WGSL).
+    let module = if let Some(dir) = NAGA_CACHE_DIR.get() {
+        let mut salt = fnv1a64(b"naga24-ir-v1");
+        salt ^= fnv1a64(pruned.as_bytes());
+        let path = dir.join(format!("naga_{salt:016x}.bin"));
+        if let Some(loaded) = load_naga_ir(&path) {
+            if let Some(m) = create_module_from_naga(device, loaded) {
+                m
+            } else {
+                parse_shader_module(device, &pruned, Some(&path))
+            }
+        } else {
+            parse_shader_module(device, &pruned, Some(&path))
+        }
+    } else {
+        device.create_shader_module(wgpu::ShaderModuleDescriptor { label: None, source: wgpu::ShaderSource::Wgsl(pruned.into()) })
+    };
     let mut guard = CACHE.lock().unwrap_or_else(|e| e.into_inner());
     if let Some((d, map)) = guard.as_mut() {
         if d == device {
@@ -2945,7 +3039,6 @@ impl Renderer {
         }
         stats.textures = factory.textures.len();
 
-        // --- Вода ---
         let globals_bind = globals_bind_group(&device, &globals_layout, &globals_buffer, (&lightmap, &lightmap), (&cloud_maps.0, &cloud_maps.1), &shadow_array, &shadow_sampler, &ssr.history, &light_pass, [&env_cube.views[0], &env_cube.views[1]], froxel.view(), terrain_shadow.view(), &ao.view, &puddle_basins, &vehicle_sky_buffer, ray.as_ref());
         let tracer_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("tracers"),
