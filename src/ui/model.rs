@@ -42,14 +42,23 @@ fn new_key() -> PathBuf {
 /// Модели `.gam` окон: читаются с диска один раз (сервер моделей оригинала); файлы моделей — из `animmodels.xml`
 /// (`register` при создании интерфейса).
 static MODELS: Mutex<Option<HashMap<String, Option<Arc<gam::Model>>>>> = Mutex::new(None);
-static FILES: Mutex<Option<HashMap<String, PathBuf>>> = Mutex::new(None);
+/// Корень игры и записи `animmodels.xml` как в данных (id → путь): пути проверяются на диске только для
+/// окон, которым модель действительно нужна (`model_files()` резолвил все тысячи моделей разом ~60 мс на Android).
+static FILES: Mutex<Option<(PathBuf, HashMap<String, String>)>> = Mutex::new(None);
 
 pub fn register(game: &Game) {
     if let Ok(mut f) = FILES.lock() {
         if f.is_none() {
-            *f = Some(game.model_files().into_iter().collect());
+            *f = Some((game.root.clone(), game.model_files_raw().clone()));
         }
     }
+}
+
+fn model_file(key: &str) -> Option<PathBuf> {
+    let guard = FILES.lock().ok()?;
+    let (root, files) = guard.as_ref()?;
+    let raw = files.get(key)?;
+    Some(crate::ci::resolve(&root.join(raw.replace('\\', "/"))))
 }
 
 /// Модели, которые уже разбираются фоном (`prefetch`).
@@ -67,7 +76,7 @@ pub fn prefetch(models: impl IntoIterator<Item = String>) {
         if cached {
             continue;
         }
-        let Some(file) = FILES.lock().ok().and_then(|f| f.as_ref()?.get(&key).cloned()) else { continue };
+        let Some(file) = model_file(&key) else { continue };
         if !PENDING.lock().ok().is_some_and(|mut p| p.get_or_insert_with(Default::default).insert(key.clone())) {
             continue;
         }
@@ -85,7 +94,7 @@ pub fn load(model: &str) -> Option<Arc<gam::Model>> {
     if let Some(m) = MODELS.lock().ok()?.get_or_insert_with(HashMap::new).get(&key) {
         return m.clone();
     }
-    let file = FILES.lock().ok()?.as_ref()?.get(&key).cloned();
+    let file = model_file(&key);
     let m = file.and_then(|f| gam::Model::load(&f).ok()).map(Arc::new);
     MODELS.lock().ok()?.get_or_insert_with(HashMap::new).insert(key, m.clone());
     m

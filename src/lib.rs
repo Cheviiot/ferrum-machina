@@ -385,22 +385,24 @@ fn start_camera(args: &Args, level: &Level) -> Camera {
     Camera::new(Vec3::new(x, level.terrain.height(x, z) + 60.0, z), 0.0, -15.0)
 }
 
-fn print_info(level: &Level, renderer: Option<&Renderer>) {
+fn print_info(level: &Level, renderer: Option<&Renderer>, deep: bool) {
     let t = &level.terrain;
     let (min, max) = t.heights.iter().fold((f32::MAX, f32::MIN), |(a, b), &h| (a.min(h), b.max(h)));
     println!("карта {}: {}x{} вершин, мир {} м, высоты {min:.1}..{max:.1}", level.name, t.n, t.n, t.world_size());
     println!("тайлов в палитре: {}, тайлов воды: {}", level.tiles.palette.len(), level.water.levels.iter().filter(|&&l| l != 0).count());
-    // Самое глубокое место — чтобы было куда заехать, проверяя воду.
-    let w = &level.water;
-    let deepest = (0..w.levels.len())
-        .filter(|&i| w.levels[i] != 0)
-        .map(|i| {
-            let (x, z) = (((i % w.side) as f32 + 0.5) * level::TILE, ((i / w.side) as f32 + 0.5) * level::TILE);
-            (w.level_at(x, z) - t.height(x, z), x, z)
-        })
-        .max_by(|a, b| a.0.total_cmp(&b.0));
-    if let Some((depth, x, z)) = deepest {
-        println!("самая глубокая вода: {depth:.1} м в точке {x:.0} {z:.0}");
+    if deep {
+        // Самое глубокое место — чтобы было куда заехать, проверяя воду.
+        let w = &level.water;
+        let deepest = (0..w.levels.len())
+            .filter(|&i| w.levels[i] != 0)
+            .map(|i| {
+                let (x, z) = (((i % w.side) as f32 + 0.5) * level::TILE, ((i / w.side) as f32 + 0.5) * level::TILE);
+                (w.level_at(x, z) - t.height(x, z), x, z)
+            })
+            .max_by(|a, b| a.0.total_cmp(&b.0));
+        if let Some((depth, x, z)) = deepest {
+            println!("самая глубокая вода: {depth:.1} м в точке {x:.0} {z:.0}");
+        }
     }
     println!("лайтмап: {}", level.lightmap.as_ref().map(|p| p.display().to_string()).unwrap_or("нет".into()));
     println!("расставлено моделей: {}", level.placements.len());
@@ -671,51 +673,45 @@ pub fn run() -> Result<()> {
     if args.shot.is_none() {
         combat::seed_with_time();
     }
-    let started = Instant::now();
     let root = Game::locate(args.game.as_deref())?;
+    let window_mode = args.shot.is_none() && !args.scripts && !(args.info && args.shot.is_none());
     // Записи движка до №321 (`exm_profile/`) — туда, где их держит оригинал; до чтения `config.cfg`.
     settings::migrate(&root);
-    let game = Game::open(root)?;
-    crash_log(&game.root);
+    ui::text::init_font_cache(&root);
+    crash_log(&root);
     // Строки движка: `ferrum-machina_strings.xml` в корне игры (нет — выгрузить, есть — брать его).
-    strings::init(&game.root);
-    // Настройки игрока: сложность и прочее — сразу (`PP_DIFFICULTY_LEVEL` профиля).
-    let settings = settings::Settings::load(&game);
-    game.difficulty.set(settings.difficulty);
-    game.set_gravity(settings.gravity);
-    if args.menu {
-        args.map = main_menu_level(&game);
-        // Главное меню в прогоне живёт скриптами карты: без `--drive` — полсекунды.
-        if args.shot.is_some() && args.drive.is_none() && !args.info {
-            args.drive = Some(0.5);
+    strings::init(&root);
+    // Открытие игры (таблицы моделей/прототипов/текстур), раскладка и настройки — фоновым потоком: на Android
+    // это ~0,1 с, которые теперь идут одновременно с запуском цикла событий (`run_app` до первого `init`).
+    // Варианту без окна всё равно нужна игра сразу — там поток дожидается тут же.
+    let game_root = root.clone();
+    let game_job = std::thread::Builder::new().name("game".into()).spawn(move || -> Result<(std::sync::Arc<Game>, input::Bindings, settings::Settings)> {
+        if window_mode {
+            // Постоянные потоки кадра поднимаем заранее, из фонового потока: в первом кадре их создание
+            // больше не попадает в замер рендера.
+            let _ = std::thread::Builder::new().name("prewarm".into()).spawn(crate::worker::prewarm);
         }
-    }
-    // Оконный запуск: уровень, раскладка клавиш, консоль и цикл событий не зависят друг от друга (уровню и
-    // раскладке нужно только `&game`). На Android цикл событий и разбор Lua-раскладки — заметные доли старта,
-    // поэтому идут одновременно; Level::load — в рабочем потоке.
-    let window_mode = args.shot.is_none() && !args.scripts && !(args.info && args.shot.is_none());
-    let (level, bindings_pre, console_pre, event_loop_pre) = if window_mode {
-        std::thread::scope(|scope| {
-            let h_level = scope.spawn(|| Level::load(&game, &args.map));
-            let h_bind = scope.spawn(|| input::Bindings::load(&game));
-            let console = new_console(&game, args.console);
-            let event_loop = create_event_loop();
-            let level = h_level.join().unwrap_or_else(|_| std::panic::resume_unwind(Box::new("поток уровня")));
-            let bindings = h_bind.join().unwrap_or_else(|_| std::panic::resume_unwind(Box::new("поток раскладки")));
-            (level, Some(bindings), Some(console), Some(event_loop))
-        })
-    } else {
-        (Level::load(&game, &args.map), None, None, None)
-    };
-    let level = level.with_context(|| format!("карта {}", args.map))?;
-    println!("уровень прочитан за {:.2} с", started.elapsed().as_secs_f32());
-
+        let game = std::sync::Arc::new(Game::open(game_root)?);
+        let bindings = if window_mode { input::Bindings::load(&game) } else { input::Bindings::empty() };
+        let settings = settings::Settings::load(&game);
+        Ok((game, bindings, settings))
+    }).map_err(|e| anyhow::anyhow!("поток игры: {e}"))?;
     if !window_mode {
+        let (game, _, settings) = game_job.join().unwrap_or_else(|_| std::panic::resume_unwind(Box::new("поток игры")))?;
+        game.difficulty.set(settings.difficulty);
+        game.set_gravity(settings.gravity);
+        if args.menu {
+            args.map = main_menu_level(&game);
+            if args.shot.is_some() && args.drive.is_none() && !args.info {
+                args.drive = Some(0.5);
+            }
+        }
+        let level = Level::load(&game, &args.map).with_context(|| format!("карта {}", args.map))?;
         if args.scripts {
             return scripts_report(&game, &level, args.drive.unwrap_or(10.0));
         }
         if args.info && args.shot.is_none() {
-            print_info(&level, None);
+            print_info(&level, None, true);
             return Ok(());
         }
         if let Some(path) = &args.shot {
@@ -723,21 +719,27 @@ pub fn run() -> Result<()> {
         }
         anyhow::bail!("не удалось определить режим запуска");
     }
-    let console = console_pre.expect("консоль окна");
-    let event_loop = event_loop_pre.expect("цикл событий окна")?;
-    let bindings = bindings_pre.expect("раскладка окна");
+    // Создание Vulkan-инстанса и таблиц `LevelInfos` не зависят от окна и карты: готовим их фоновыми потоками,
+    // пока главный поток проходит цикл событий/окно, а затем меню, звук и видеокарта.
+    let instance_job = std::thread::Builder::new().name("wgpu-instance".into()).spawn(graphics_instance).ok();
+    let levelinfo_job = {
+        let root = root.clone();
+        std::thread::Builder::new().name("levelinfo".into()).spawn(move || { let _ = levelinfo::LevelInfos::load(&root); }).ok()
+    };
+    let event_loop = create_event_loop()?;
     let mut frame_trace = frame_profile::Trace::open()?;
     if let Some(out) = frame_trace.as_mut() {
         out.meta("версия", RELEASE);
         out.meta("режим", "окно");
     }
-    let perf_log = perf::Log::new(&game.root);
+    let perf_log = perf::Log::new(&root);
     // Android: приложение убили в фоне после `suspended` — продолжаем с автосейва (метка `.android_resume`).
     #[cfg(target_os = "android")]
-    let cold_resume = android_resume_read(&game.root);
+    let cold_resume = android_resume_read(&root);
     #[cfg(not(target_os = "android"))]
     let cold_resume: Option<PathBuf> = None;
-    let mut app = App { pacing: frame_pacer::FramePacer::default(), frame_trace, perf_log, inventory_was_open: false, args, game, level, settings: Some(settings), menu: None, death_shown: false, buttons: [false; 3], frame_dt: 0.0, state: None, keys: HashSet::new(), cursor: (0.0, 0.0), ui_tick: Instant::now(), release: false, imp: input::Impulses::new(&bindings), mouse_delta: (0.0, 0.0), touch: touch::Touch::new(), resume_save: cold_resume, bindings, looking: false, captured: false, ui_mouse: false, fire: false, speed: 80.0, last: Instant::now(), meter: (0, 0.0, 0.0, Instant::now()), worst_frame: 0.0, parts: [0.0; 4], draw_diag: ([0.0; render::RENDER_PARTS], 0), surface_diag: [0.0; 3], diag: (Instant::now(), [0.0; drive::PROF_PARTS], [0.0; drive::SYNC_PARTS]), audio: None, focused: true, started: Instant::now(), post_watch: PostWatch::default(), video: None, console, discard_input: false, was_cinematic: false };
+    let console = console::Console::new(args.console, 0.5);
+    let mut app = App { pacing: frame_pacer::FramePacer::default(), frame_trace, perf_log, inventory_was_open: false, args, game: GameSlot::new(), game_job: Some(game_job), level: None, level_job: None, instance_job, levelinfo_job, settings: None, menu: None, death_shown: false, buttons: [false; 3], frame_dt: 0.0, state: None, keys: HashSet::new(), cursor: (0.0, 0.0), ui_tick: Instant::now(), release: false, imp: input::Impulses::new(&input::Bindings::empty()), mouse_delta: (0.0, 0.0), touch: touch::Touch::new(), resume_save: cold_resume, bindings: input::Bindings::empty(), looking: false, captured: false, ui_mouse: false, fire: false, speed: 80.0, last: Instant::now(), meter: (0, 0.0, 0.0, Instant::now()), worst_frame: 0.0, parts: [0.0; 4], draw_diag: ([0.0; render::RENDER_PARTS], 0), surface_diag: [0.0; 3], diag: (Instant::now(), [0.0; drive::PROF_PARTS], [0.0; drive::SYNC_PARTS]), audio: None, focused: true, started: Instant::now(), post_watch: PostWatch::default(), video: None, console, discard_input: false, was_cinematic: false };
     event_loop.run_app(&mut app)?;
     Ok(())
 }
@@ -788,7 +790,7 @@ fn shot(args: &Args, game: &Game, mut level: Level, path: &std::path::Path, mut 
     render::loader::set_async(std::env::var_os("EXM_FRAMES").is_some());
     println!("ресурсы загружены за {:.2} с", started.elapsed().as_secs_f32());
     println!("сглаживание: выборок {} (видеокарта умеет {:?})", settings.graphics.samples(), graphics::supported_samples());
-    print_info(&level, Some(&renderer));
+    print_info(&level, Some(&renderer), false);
 
     let target = renderer.device.create_texture(&wgpu::TextureDescriptor {
         label: Some("shot"),
@@ -1809,12 +1811,45 @@ fn render_with_sim(renderer: &mut Renderer, view: &wgpu::TextureView, camera: &C
     out
 }
 
+/// Игра, открываемая фоновым потоком до запуска цикла событий: `App` создаётся раньше, чем готов `Game`.
+#[derive(Clone)]
+struct GameSlot(std::sync::Arc<std::sync::OnceLock<std::sync::Arc<Game>>>);
+impl GameSlot {
+    fn new() -> Self {
+        Self(std::sync::Arc::new(std::sync::OnceLock::new()))
+    }
+    fn set(&self, game: std::sync::Arc<Game>) {
+        let _ = self.0.set(game);
+    }
+    /// `Arc<Game>` для передачи в поток (уровень, звук, консоль).
+    fn arc(&self) -> std::sync::Arc<Game> {
+        self.0.get().expect("игра ещё не открыта").clone()
+    }
+    /// Единственная ссылка — для консоли (`Arc::get_mut`): потоки к этому моменту уже завершены.
+    fn get_mut(&mut self) -> Option<&mut Game> {
+        let slot = std::sync::Arc::get_mut(&mut self.0)?;
+        std::sync::Arc::get_mut(slot.get_mut()?)
+    }
+}
+impl std::ops::Deref for GameSlot {
+    type Target = Game;
+    fn deref(&self) -> &Game {
+        self.0.get().expect("игра ещё не открыта")
+    }
+}
+
 struct App {
     /// Окно снаряжения было открыто в прошлом кадре.
     inventory_was_open: bool,
     args: Args,
-    game: Game,
-    level: Level,
+    game: GameSlot,
+    /// Поток, открывающий игру (и читающий раскладку/настройки); забирается в первом `App::init`.
+    game_job: Option<std::thread::JoinHandle<Result<(std::sync::Arc<Game>, input::Bindings, settings::Settings)>>>,
+    /// Уровень; при оконном запуске его читает фоновый поток (`level_job`) и отдаёт `App::init`.
+    level: Option<Level>,
+    level_job: Option<std::thread::JoinHandle<Result<Level>>>,
+    instance_job: Option<std::thread::JoinHandle<wgpu::Instance>>,
+    levelinfo_job: Option<std::thread::JoinHandle<()>>,
     /// Настройки до создания меню (дальше они живут в меню).
     settings: Option<settings::Settings>,
     /// Меню игры (главное, в игре, настройки); есть, когда есть окно.
@@ -1938,11 +1973,44 @@ fn fullscreen_mode(window: &Window, w: u32, h: u32) -> winit::window::Fullscreen
 impl App {
     /// `InitMedia`: окно, устройство, меню и звук перед загрузкой мира.
     fn init(&mut self, event_loop: &ActiveEventLoop) -> Result<Boot> {
+        // Игра и раскладка/настройки открывались фоновым потоком с самого запуска; к первому `init` они готовы
+        // (или почти готовы) — вместо ~0,1 с ожидания перед циклом событий здесь остаётся только `join`.
+        // При повторном `init` после сворачивания/восстановления окна игра уже открыта, настройки читаем заново.
+        let first = self.game_job.is_some();
+        let settings = if let Some(job) = self.game_job.take() {
+            let (game, bindings, settings) = job.join().unwrap_or_else(|_| std::panic::resume_unwind(Box::new("поток игры")))?;
+            self.game.set(game);
+            self.bindings = bindings;
+            self.game.difficulty.set(settings.difficulty);
+            self.game.set_gravity(settings.gravity);
+            if self.args.menu {
+                self.args.map = main_menu_level(&self.game);
+            }
+            settings
+        } else {
+            let settings = self.settings.take().unwrap_or_else(|| settings::Settings::load(&self.game));
+            self.game.difficulty.set(settings.difficulty);
+            self.game.set_gravity(settings.gravity);
+            settings
+        };
+        // Карту запускаем в отдельном потоке сразу после открытия игры: она грузится, пока готовятся окно,
+        // меню, звук и видеокарта.
+        if first && self.level.is_none() {
+            let g = self.game.arc();
+            let map = self.args.map.clone();
+            self.level_job = Some(std::thread::Builder::new().name("level".into()).spawn(move || Level::load(&g, &map)).map_err(|e| anyhow::anyhow!("поток уровня: {e}"))?);
+            // Таблицы, которые понадобятся `Renderer::new` (постэффекты, свойства тайлов), читаем фоном уже сейчас:
+            // их разбор не ждёт сборки рендера.
+            let root = self.game.root.clone();
+            let _ = std::thread::Builder::new().name("warmup".into()).spawn(move || {
+                let _ = crate::formats::xml::load_shared(&root.join("data/PostEffects.xml"));
+                let _ = crate::formats::xml::load_shared(&root.join("data/tiles/TilesProps.xml"));
+            });
+        }
         // Окно — по настройкам (`r_width`, `r_height`, `r_fullScreen`; полный экран — без рамки на
         // своём мониторе), а `--size` задаёт окно явно.
-        let settings = self.settings.take().unwrap_or_else(|| settings::Settings::load(&self.game));
         let (width, height) = if self.args.size_set { self.args.size } else { (settings.width, settings.height) };
-        let attrs = Window::default_attributes().with_title(format!("{NAME} — {}", self.level.name)).with_inner_size(winit::dpi::PhysicalSize::new(width, height));
+        let attrs = Window::default_attributes().with_title(format!("{NAME} — {}", self.args.map)).with_inner_size(winit::dpi::PhysicalSize::new(width, height));
         // Иконка окна из `ferrum-machina.ico` на десктопных ОС (на Android значка окна нет — не тратим разбор ICO).
         let attrs = if cfg!(target_os = "android") { attrs } else { attrs.with_window_icon(window_icon()) };
         let window = Arc::new(event_loop.create_window(attrs)?);
@@ -1956,23 +2024,40 @@ impl App {
         // Меню (главный поток), звук и Vulkan (соседние потоки) готовятся одновременно: они друг от друга не
         // зависят. Создание Vulkan-инстанса и поверхности тоже ушло в поток видеокарты — на Poco это ~0,1 с,
         // которые раньше последовательно тратились на главном потоке до старта остальных потоков.
-        let (mut menu, audio, gpu) = std::thread::scope(|scope| {
+        let instance_job = self.instance_job.take();
+        let (level_loaded, mut menu, audio, console, gpu) = std::thread::scope(|scope| {
             let game = &self.game;
             let bindings = self.bindings.clone();
             let surface_window = window.clone();
             let h_gpu = scope.spawn(move || -> anyhow::Result<_> {
-                let instance = graphics_instance();
+                // Инстанс готовился фоновым потоком ещё до окна; если ещё не готов — ждём здесь, не задерживая меню.
+                let instance = instance_job.and_then(|h| h.join().ok()).unwrap_or_else(graphics_instance);
                 let surface = instance.create_surface(surface_window)?;
                 let (adapter, device, queue) = pollster::block_on(render::create_device(&instance, Some(&surface)))?;
                 Ok((instance, surface, adapter, device, queue))
             });
             let audio_settings = settings.clone();
             let h_audio = scope.spawn(move || audio::Audio::new(game, &audio_settings));
+            // Консоль читает `config.cfg` и список переменных (~0,01 с) — тоже параллельно меню и видеокарте.
+            let console_game = self.game.arc();
+            let console_allowed = self.args.console;
+            let h_console = scope.spawn(move || new_console(&console_game, console_allowed));
+            if let Some(h) = self.levelinfo_job.take() { let _ = h.join(); }
             let menu = ui::menu::Menu::new(game, settings, bindings);
+            // Уровень из фонового потока (запущен здесь же после открытия игры) — к этому месту уже готов.
+            let level = match self.level_job.take() {
+                Some(h) => Some(h.join().unwrap_or_else(|_| std::panic::resume_unwind(Box::new("поток уровня")))),
+                None => None,
+            };
             let audio = h_audio.join().unwrap_or_else(|_| std::panic::resume_unwind(Box::new("поток звука")));
+            let console = h_console.join().unwrap_or_else(|_| std::panic::resume_unwind(Box::new("поток консоли")));
             let gpu = h_gpu.join().unwrap_or_else(|_| std::panic::resume_unwind(Box::new("поток видеокарты")));
-            (menu, audio, gpu)
+            (level, menu, audio, console, gpu)
         });
+        self.console = console;
+        if let Some(level) = level_loaded {
+            self.level = Some(level.with_context(|| format!("карта {}", self.args.map))?);
+        }
         let (instance, surface, adapter, device, queue) = gpu?;
         render::init_pipeline_cache(&device, &adapter, &self.game.root);
         let monitor = window.current_monitor();
@@ -2011,6 +2096,7 @@ impl App {
             view_formats: vec![],
             desired_maximum_frame_latency: 2,
         };
+        #[cfg(not(target_os = "android"))]
         surface.configure(&device, &config);
         // Окно сразу чёрное: до первого показанного кадра Windows рисует его белым (№314).
         let mut boot = Boot { window, surface, config, device, queue, instance, adapter };
@@ -2046,12 +2132,14 @@ impl App {
         let size = window.inner_size();
         if (size.width.max(1), size.height.max(1)) != (config.width, config.height) {
             (config.width, config.height) = (size.width.max(1), size.height.max(1));
+            #[cfg(not(target_os = "android"))]
             surface.configure(&device, &config);
         }
         render::loader::set_async(false);
-        let main_menu = self.level.name.eq_ignore_ascii_case(&main_menu_level(&self.game));
+        let level = self.level.as_ref().ok_or_else(|| anyhow::anyhow!("уровень не загружен"))?;
+        let main_menu = level.name.eq_ignore_ascii_case(&main_menu_level(&self.game));
         let graphics = self.menu.as_ref().map_or_else(graphics::Graphics::default, |m| m.settings.graphics);
-        let (game, level, args) = (&self.game, &self.level, &self.args);
+        let (game, level, args) = (&self.game, level, &self.args);
         // Заставку создаём и показываем на главном потоке, а рендер мира собираем в соседнем потоке: создание
         // проходов/шейдеров и конвейеров (~1 с на эмуляторе) идёт одновременно с первым кадром заставки.
         let preload_ui: Vec<std::path::PathBuf> = if main_menu {
@@ -2060,9 +2148,13 @@ impl App {
             Vec::new()
         };
         let preload_ui_cached = preload_ui.clone();
-        let (mut screen, renderer_res, preloaded_world) = std::thread::scope(|scope| {
+        let (mut screen, renderer_res, prebuilt_scripts) = std::thread::scope(|scope| {
             let (dev, q, fmt, size) = (device.clone(), queue.clone(), config.format, (config.width, config.height));
             let h = scope.spawn(move || Renderer::new(dev, q, fmt, size, game, level, args.fog, graphics, preload_ui));
+            // Android: поверхность настраиваем здесь, пока в соседнем потоке собирается `Renderer::new`
+            // (~0,05 с на эмуляторе) — главный поток всё равно занят заставкой и чтением реестра мира.
+            #[cfg(target_os = "android")]
+            surface.configure(&device, &config);
             let mut screen = ui::splash::Splash::new(game, &level.name, LOAD_STAGES, main_menu).map(|s| ui::splash::Screen::new(s, &device, &queue, config.format));
             if let Some(s) = screen.as_mut() {
                 s.present(&surface);
@@ -2071,31 +2163,49 @@ impl App {
             // (`World::load`, содержит `Rc` и остаётся на главном потоке) — потом `start_scripts` сразу к делу.
             let map_dir = game.root.join("data/maps").join(&level.name);
             let world = crate::world::World::load(game, &map_dir, &level.name, level.terrain.world_size());
+            // Пока `Renderer::new` доделывает статику в соседнем потоке, главный не ждёт: готовит реестр карты
+            // и скрипты (`World` и Lua не `Send`, поэтому именно здесь, на главном) — это ~0,13 с на Android.
+            let prebuilt = drive::prebuild_start(game, level, world);
             let renderer = h.join().unwrap_or_else(|_| std::panic::resume_unwind(Box::new("поток рендера")));
-            (screen, renderer, world)
+            (screen, renderer, prebuilt)
         });
-        let mut preloaded_world = Some(preloaded_world);
+        let mut prebuilt_scripts = Some(prebuilt_scripts);
         let mut renderer = renderer_res?;
+        // Копии текстур, загруженных при сборке рендера, отправляем на видеокарту сразу в отдельном потоке:
+        // `queue.submit([])` на эмуляторе ~40 мс, и он не должен задерживать старт скриптов/первый кадр.
+        let queue_flush = {
+            let q = renderer.queue.clone();
+            let d = renderer.device.clone();
+            std::thread::Builder::new().name("queue flush".into()).spawn(move || {
+                let mut enc = d.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("flush") });
+                q.submit([enc.finish()]);
+                let _ = d.poll(wgpu::Maintain::Poll);
+            }).ok()
+        };
         let built = loading::scope(
             &mut |p, s| {
                 if let Some(screen) = screen.as_mut() {
-                    screen.put(&surface, p, s);
+                    // Первый кадр заставки уже показан; повторные кадры на эмуляторе стоят 0,1 с и ждали бы
+                    // отправки копий текстур. Состояние заставки обновляем, а покажет её первый кадр игры.
+                    screen.splash.show(p, s);
                 }
             },
             || -> Result<_> {
-                print_info(level, Some(&renderer));
+                print_info(level, Some(&renderer), false);
                 stage_world();
                 let mut drive = Drive::new(game, level, &mut renderer, args.car, &args.outfit);
                 let mut camera = start_camera(args, level);
                 // HUD (окна, приборы, снаряжение, реплики) не зависит от скриптов/боя: собираем его в соседнем потоке,
                 // пока идут stage_init, старт скриптов и выбор камеры (на Android ~0,08–0,15 с).
                 let hud = std::thread::scope(|scope| {
-                    let h_hud = drive.as_ref().map(|_| scope.spawn(|| ui::hud::Hud::new(game, &level.name)));
+                    // В главном меню HUD не рисуется: его окна/иконки не строим до игры (иначе ~60–120 мс
+                    // параллельной работы и конкуренция со скриптами карты).
+                    let h_hud = (!main_menu).then(|| drive.as_ref().map(|_| scope.spawn(|| ui::hud::Hud::new(game, &level.name)))).flatten();
                     stage_init();
                     if let Some(drive) = &mut drive {
                         drive.skip_intro = args.skip_intro.then_some(args.car);
-                        match preloaded_world.take() {
-                            Some(world) => drive.start_scripts_with_world(game, level, world),
+                        match prebuilt_scripts.take() {
+                            Some(pre) => drive.start_scripts_prebuilt(game, level, pre),
                             None => drive.start_scripts(game, level),
                         }
                         drive.run_lua(&args.lua);
@@ -2117,6 +2227,9 @@ impl App {
             },
         );
         let (renderer, drive, camera, hud) = built?;
+        if let Some(h) = queue_flush {
+            let _ = h.join();
+        }
         let free = drive.is_none() || self.args.cam.is_some();
         Ok(State { window: Some(window), surface: Some(surface), config, instance, adapter, renderer, camera, drive, hud, free, pending: 0.0, anim_ms: 0.0, loading: None, restart: None, load_save: None, sim_job: None, sim_alpha: None })
     }
@@ -2211,7 +2324,7 @@ fn restore_window(event_loop: &ActiveEventLoop, state: &mut State, title: String
                 continue;
             }
             let was_open = hud.inventory_open() || hud.help_open();
-            let ask = handle_impulse(ev, &mut self.imp, &self.game, &self.level, drive, hud, menu_open);
+            let ask = handle_impulse(ev, &mut self.imp, &self.game, self.level.as_ref().expect("уровень"), drive, hud, menu_open);
             let moved = ev.name() == "IM_GAME_MS_MOVE" && ev.state && (self.imp.peek("IM_GAME_DRAG_CAMERA") || !menu_open && !hud.inventory_open() && !drive.modal());
             // `OnGameMouse`: сдвиг мыши вращает камеру — по движению мыши, когда нет модального окна, или с зажатым
             // `IM_GAME_DRAG_CAMERA`.
@@ -2302,7 +2415,7 @@ fn restore_window(event_loop: &ActiveEventLoop, state: &mut State, title: String
             }
             for l in lines {
                 let drive = self.state.as_mut().and_then(|s| s.drive.as_mut());
-                if let Some(act) = console_run(&mut self.console, &l, Some(&mut self.game), drive) {
+                if let Some(act) = console_run(&mut self.console, &l, self.game.get_mut(), drive) {
                     acts.push(act);
                 }
                 console_script_io(&mut self.console, self.state.as_ref().and_then(|s| s.drive.as_ref()));
@@ -2515,7 +2628,7 @@ fn restore_window(event_loop: &ActiveEventLoop, state: &mut State, title: String
                     let sh = s.shared.borrow();
                     sh.levels.info(&sh.world.level_name).map(|i| i.music_blocks.clone())
                 });
-                audio.level_started(blocks.unwrap_or_default(), self.level.name.eq_ignore_ascii_case(&main_menu_level(&self.game)));
+                audio.level_started(blocks.unwrap_or_default(), self.level.as_ref().expect("уровень").name.eq_ignore_ascii_case(&main_menu_level(&self.game)));
             }
             audio.ui(&self.game, audio::FROM_HUD, std::mem::take(&mut hud.ui.sounds));
             audio.ambient(hud.take_ambient());
@@ -2577,7 +2690,7 @@ fn restore_window(event_loop: &ActiveEventLoop, state: &mut State, title: String
         }
         let cam = &state.camera;
         let hidden = state.drive.as_ref().and_then(|d| d.script.as_ref()).map(|s| s.shared.borrow().graph.hidden_sounds.clone()).unwrap_or_default();
-        audio.world_sounds(&self.level.sounds, cam.pos, &hidden);
+        audio.world_sounds(&self.level.as_ref().expect("уровень").sounds, cam.pos, &hidden);
         audio.frame(dt, (cam.pos, cam.forward(), cam.up), paused, !self.focused);
     }
 
@@ -2805,7 +2918,7 @@ fn restore_window(event_loop: &ActiveEventLoop, state: &mut State, title: String
             if drive.first_frame && !modal && !drive.paused {
                 drive.first_frame = false;
                 if state.pending < physics::STEP {
-                    drive.paused_tick(&self.game, &self.level);
+                    drive.paused_tick(&self.game, self.level.as_ref().expect("уровень"));
                 }
             }
             // Катсцена — до хода мира и после него (`FrameMove`); в паузе вне города стоит, кроме
@@ -2828,12 +2941,13 @@ fn restore_window(event_loop: &ActiveEventLoop, state: &mut State, title: String
                 drive.physics.render_alpha = state.sim_alpha.take();
             } else {
                 state.sim_alpha = None;
-                let (stepped, world) = run_sim(drive, &mut state.pending, &job, &self.game, &self.level);
+                let level = self.level.as_ref().expect("уровень");
+                let (stepped, world) = run_sim(drive, &mut state.pending, &job, &self.game, level);
                 state.renderer.stepped = stepped;
                 self.parts[0] += world;
             }
             let t = Instant::now();
-            drive.sync(&self.game, &mut self.level, &mut state.renderer);
+            drive.sync(&self.game, self.level.as_mut().expect("уровень"), &mut state.renderer);
             self.parts[1] += t.elapsed().as_secs_f64();
             // Анимации моделей (`SgAnimatedModelNode::Think`) и частицы: в паузе стоят, в городе тоже — панель города
             // модальная и держит таймер (`MotherPanel` → `Pause()`); идут только под катсценой города.
@@ -2861,11 +2975,11 @@ fn restore_window(event_loop: &ActiveEventLoop, state: &mut State, title: String
                     }
                 }
                 if let Some(quick) = hud.take_leave_town() {
-                    drive.leave_town(&self.game, &self.level, quick);
+                    drive.leave_town(&self.game, self.level.as_ref().expect("уровень"), quick);
                 }
             }
             if !state.free {
-                let (pos, target) = drive.chase(dt, &self.level);
+                let (pos, target) = drive.chase(dt, self.level.as_ref().expect("уровень"));
                 drive.physics.render_alpha = None;
                 state.camera.pos = pos;
                 state.camera.look_at(target);
@@ -2979,7 +3093,7 @@ impl ApplicationHandler for App {
         // Возврат из фона: мир остался в памяти — только новое окно и поверхность, без перезагрузки карты и сейва.
         #[cfg(target_os = "android")]
         if self.state.as_ref().is_some_and(|s| s.window.is_none()) {
-            let title = format!("{NAME} — {}", self.level.name);
+            let title = format!("{NAME} — {}", self.level.as_ref().map_or(self.args.map.as_str(), |l| l.name.as_str()));
             let fullscreen = self.menu.as_ref().is_some_and(|m| m.settings.fullscreen) && !self.args.size_set;
             let restored = match self.state.as_mut() {
                 Some(state) => App::restore_window(event_loop, state, title, fullscreen),
@@ -3577,7 +3691,7 @@ impl App {
                     let fog = self.args.fog;
                     match splash_load(&self.game, state, self.menu.as_ref(), &map, LOAD_STAGES + 1, |r| load_game(&self.game, r, &dir, fog)) {
                         Ok((level, drive, hud)) => {
-                            let old_level = std::mem::replace(&mut self.level, level);
+                            let old_level = self.level.replace(level).expect("уровень");
                             let old_hud = std::mem::replace(&mut state.hud, Some(hud));
                             if let Some(sc) = drive.script.as_ref() {
                                 let name = save::read(&dir).ok().map(|_| dir.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()).unwrap_or_default();
@@ -3605,7 +3719,7 @@ impl App {
                     let fog = self.args.fog;
                     match splash_load(&self.game, state, self.menu.as_ref(), &name, LOAD_STAGES, |r| start_level(&self.game, r, &name, fog)) {
                         Ok((level, drive, hud)) => {
-                            install_world(&mut self.level, &mut state.hud, &mut state.drive, level, drive, hud);
+                            install_world(self.level.as_mut().expect("уровень"), &mut state.hud, &mut state.drive, level, drive, hud);
                             state.free = false;
                             state.loading = None;
                             state.pending = 0.0;
@@ -3640,7 +3754,7 @@ impl App {
                     let map = carry.passage.map.clone();
                     match splash_load(&self.game, state, self.menu.as_ref(), &map, LOAD_STAGES, |r| next_map(&self.game, r, carry, fog)) {
                         Ok((level, drive, hud)) => {
-                            install_world(&mut self.level, &mut state.hud, &mut state.drive, level, drive, hud);
+                            install_world(self.level.as_mut().expect("уровень"), &mut state.hud, &mut state.drive, level, drive, hud);
                         }
                         Err(e) => eprintln!("переезд: {e:#}"),
                     }
@@ -3671,7 +3785,7 @@ impl App {
                         let drawing = Instant::now();
                         if let (Some(hud), Some(drive)) = (state.hud.as_mut(), state.drive.as_ref()) {
                             hud.animate(self.frame_dt);
-                            hud.update(drive, &self.game, &self.level);
+                            hud.update(drive, &self.game, self.level.as_ref().expect("уровень"));
                         }
                         let hud = state.hud.as_ref().filter(|_| state.drive.is_some());
                         match self.menu.as_ref() {
@@ -3730,12 +3844,12 @@ impl App {
                         post_frame(&mut state.renderer, &state.camera, state.drive.as_mut(), menu_film, blur_view, &mut self.post_watch, self.started.elapsed().as_millis() as u32);
                         let before_draw = state.renderer.prof;
                         trace_frame = self.frame_trace.as_mut().map(|out| {
-                            out.begin(&self.level.name, (state.config.width, state.config.height), state.renderer.graphics)
+                            out.begin(&self.level.as_ref().expect("уровень").name, (state.config.width, state.config.height), state.renderer.graphics)
                         });
                         let gpu_marked = trace_frame.is_some_and(|id| state.renderer.gpu_timer.as_mut().is_some_and(|t| t.begin_frame(id)));
                         match (state.sim_job.take(), state.drive.as_mut()) {
                             (Some(job), Some(drive)) => {
-                                let (world, alpha) = render_with_sim(&mut state.renderer, &view, &state.camera, drive, &mut state.pending, &job, &self.game, &self.level);
+                                let (world, alpha) = render_with_sim(&mut state.renderer, &view, &state.camera, drive, &mut state.pending, &job, &self.game, self.level.as_ref().expect("уровень"));
                                 self.parts[0] += world;
                                 state.sim_alpha = alpha;
                             }
@@ -3813,7 +3927,7 @@ impl App {
                 }
                 // Кадр не нарисован, а шаги отложены до отрисовки (№266) — мир идёт и без кадра, как раньше.
                 if let (Some(job), Some(drive)) = (state.sim_job.take(), state.drive.as_mut()) {
-                    let (stepped, world) = run_sim(drive, &mut state.pending, &job, &self.game, &self.level);
+                    let (stepped, world) = run_sim(drive, &mut state.pending, &job, &self.game, self.level.as_ref().expect("уровень"));
                     state.renderer.stepped = stepped;
                     self.parts[0] += world;
                     state.sim_alpha = drive.physics.render_alpha.take();
@@ -3827,7 +3941,7 @@ impl App {
                     let n = frames.max(1) as f64;
                     let line = format!(
                         "{NAME} — {}: {:.0} к/с, кадр {:.1} мс (игра {:.1}, отрисовка {:.1} мс; худший {:.1} мс)",
-                        self.level.name,
+                        self.level.as_ref().expect("уровень").name,
                         n / since,
                         since / n * 1000.0,
                         game / n * 1000.0,
@@ -3982,7 +4096,7 @@ fn first_level(game: &Game) -> String {
 /// инициализация уровня; у сейва ещё «Загрузка сохранённой игры».
 const LOAD_STAGES: i32 = 5;
 
-fn preload_interface(game: &Game, renderer: &mut Renderer, menu: Option<&ui::menu::Menu>, menu_paths: Option<&[std::path::PathBuf]>, hud: Option<(&ui::hud::Hud, &Drive)>) {
+fn preload_interface(_game: &Game, renderer: &mut Renderer, menu: Option<&ui::menu::Menu>, menu_paths: Option<&[std::path::PathBuf]>, hud: Option<(&ui::hud::Hud, &Drive)>) {
     let (device, queue) = (&renderer.device, &renderer.queue);
     if let Some(menu) = menu {
         // Только текстуры первого экрана: сотни рамок/фонов других окон грузятся фоном при первом показе.
@@ -4013,8 +4127,9 @@ fn preload_interface(game: &Game, renderer: &mut Renderer, menu: Option<&ui::men
         }
         renderer.ui.preload(device, queue, &hud.ui, paths);
     }
-    // Отправить копирование текстур на GPU, пока на экране ещё заставка.
-    queue.submit([]);
+    // Копии текстур отправляет отдельный поток в `build_state`; здесь пустой `queue.submit([])` только
+    // тратил ~40 мс на эмуляторе.
+
 }
 
 /// Загрузка под заставкой карты `map` (`StartSplashing(num)`, ход — `loading::put` → `ShowSplash`): `load` грузит
@@ -4711,8 +4826,8 @@ fn console_run(c: &mut console::Console, line: &str, game: Option<&mut Game>, dr
             }
         }
         "conDebug" => match arg.map(str::to_ascii_lowercase).as_deref() {
-            Some("on") => c.notify = true,
-            Some("off") => c.notify = false,
+            Some("on") => c.set_notify(true),
+            Some("off") => c.set_notify(false),
             _ => c.print("Usage: /conDebug on|off\n"),
         },
         // Строки файла — как набранные; ведущие пробелы пропускаются, `#` — примечание. Файл — в кодировке

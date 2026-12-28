@@ -43,6 +43,19 @@ pub struct Font {
 /// Масштаб растра шрифтов Windows (биты `f32`): во сколько раз экран выше пространства интерфейса, не меньше 1.
 static RASTER: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x3F80_0000);
 
+/// Папка дискового кэша растровых шрифтов (`shader_cache/<версия>`); задаётся при запуске до сборки меню.
+static FONT_CACHE_DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+/// Завести папку кэша шрифтов (можно до создания видеокарты: меню грузит шрифты параллельно с ней).
+pub fn init_font_cache(root: &std::path::Path) {
+    let version = crate::RELEASE.rsplit(' ').next().unwrap_or("cache").replace('.', "_");
+    let _ = FONT_CACHE_DIR.set(root.join("shader_cache").join(version));
+}
+
+fn font_cache_dir() -> Option<&'static std::path::Path> {
+    FONT_CACHE_DIR.get().map(PathBuf::as_path).or_else(|| crate::render::shader_cache_dir())
+}
+
 /// Высота экрана, под которую растрируются шрифты Windows. Оригинал растрирует их в точках экрана
 /// (`ScaleFontHeight` → `RelToAbsSize`); у нас — в единицах интерфейса, поэтому интерфейс оригинала (1024×768) на
 /// большом экране выходил мыльным (#96). Ниже пространства интерфейса — не мельче, чем раньше (HD CR на экранах до
@@ -113,38 +126,166 @@ pub fn load_fonts(game: &Game) -> Vec<Font> {
 }
 
 fn load_fonts_now(game: &Game, path: &str) -> Vec<Font> {
-    let Some(doc) = super::game_path(game, path).and_then(|p| xml::load(&p).ok()) else {
+    let Some(file) = super::game_path(game, path) else {
         println!("интерфейс: не прочитан {path}");
         return Vec::new();
     };
-    let mut out = Vec::new();
-    for item in doc.children_named("Item") {
-        let Some(file) = item.attr("file").and_then(|f| super::game_path(game, f)) else { continue };
-        let size = crate::formats::dds::dims(&file).map(|(w, h)| (w as f32, h as f32)).unwrap_or((256.0, 256.0));
-        let num = |k: &str| item.attr(k).and_then(|v| v.trim().parse::<f32>().ok()).unwrap_or(0.0);
-        let bitmap = Some((item.attr("name").unwrap_or("").to_string(), num("height"), num("heightVirtual")));
-        let mut glyphs = HashMap::new();
-        let mut pages = 1;
-        for s in item.children_named("Symbol") {
-            let Some(c) = s.attr("value").and_then(|v| v.chars().next()) else { continue };
-            let abc: Vec<f32> = s.attr("abc").unwrap_or("").split_whitespace().filter_map(|t| t.parse().ok()).collect();
-            let tcs: Vec<f32> = s.attr("tcs").unwrap_or("").split_whitespace().filter_map(|t| t.parse().ok()).collect();
-            if abc.len() < 3 || tcs.len() < 5 {
-                continue;
+    let Ok(bytes) = std::fs::read(&file) else {
+        println!("интерфейс: не прочитан {path}");
+        return Vec::new();
+    };
+    // Разбор `fonts.xml` (209 КБ, тысячи `<Symbol>`) на ARM-трансляции эмулятора — ~0,1 с; храним готовые
+    // растровые шрифты на диске (пиксели страниц у них в файлах `font:` и читаются проходом интерфейса).
+    let hash = crate::render::fnv1a64(&bytes) ^ 0x0b17_6d61_70c5_u64;
+    let cache_path = font_cache_dir().map(|d| d.join(format!("bitmap_fonts_{hash:016x}.bin")));
+    let mut out = cache_path.as_ref().and_then(|p| load_bitmap_fonts(p));
+    if out.is_none() {
+        let doc = xml::parse(&encoding_rs::WINDOWS_1251.decode(&bytes).0).ok();
+        let Some(doc) = doc else { return Vec::new() };
+        let mut parsed = Vec::new();
+        for item in doc.children_named("Item") {
+            let Some(file) = item.attr("file").and_then(|f| super::game_path(game, f)) else { continue };
+            let size = crate::formats::dds::dims(&file).map(|(w, h)| (w as f32, h as f32)).unwrap_or((256.0, 256.0));
+            let num = |k: &str| item.attr(k).and_then(|v| v.trim().parse::<f32>().ok()).unwrap_or(0.0);
+            let bitmap = Some((item.attr("name").unwrap_or("").to_string(), num("height"), num("heightVirtual")));
+            let mut glyphs = HashMap::new();
+            let mut pages = 1;
+            for s in item.children_named("Symbol") {
+                let Some(c) = s.attr("value").and_then(|v| v.chars().next()) else { continue };
+                let abc: Vec<f32> = s.attr("abc").unwrap_or("").split_whitespace().filter_map(|t| t.parse().ok()).collect();
+                let tcs: Vec<f32> = s.attr("tcs").unwrap_or("").split_whitespace().filter_map(|t| t.parse().ok()).collect();
+                if abc.len() < 3 || tcs.len() < 5 {
+                    continue;
+                }
+                let page = tcs[0] as usize;
+                pages = pages.max(page + 1);
+                let uv = [tcs[1], tcs[2], tcs[3], tcs[4]];
+                let size = ((uv[2] - uv[0]) * size.0, (uv[3] - uv[1]) * size.1);
+                glyphs.insert(c, Glyph { a: abc[0], b: abc[1], c: abc[2], page, uv, size });
             }
-            let page = tcs[0] as usize;
-            pages = pages.max(page + 1);
-            let uv = [tcs[1], tcs[2], tcs[3], tcs[4]];
-            let size = ((uv[2] - uv[0]) * size.0, (uv[3] - uv[1]) * size.1);
-            glyphs.insert(c, Glyph { a: abc[0], b: abc[1], c: abc[2], page, uv, size });
+            // Страницы — тот же файл с номером `_NN` в конце имени.
+            let name = file.to_string_lossy().to_string();
+            let pages = (0..pages).map(|p| PathBuf::from(format!("font:{}", name.replace("_00.", &format!("_{p:02}."))))).collect();
+            parsed.push(Font { ttf: None, pages, glyphs, texels: 1.0, bitmap, derived: false });
         }
-        // Страницы — тот же файл с номером `_NN` в конце имени.
-        let name = file.to_string_lossy().to_string();
-        let pages = (0..pages).map(|p| PathBuf::from(format!("font:{}", name.replace("_00.", &format!("_{p:02}."))))).collect();
-        out.push(Font { ttf: None, pages, glyphs, texels: 1.0, bitmap, derived: false });
+        if let Some(p) = &cache_path {
+            save_bitmap_fonts(p, &parsed);
+        }
+        out = Some(parsed);
     }
+    let mut out = out.unwrap_or_default();
     schema_fonts(game, &mut out);
     out
+}
+
+const BITMAP_FONTS_MAGIC: &[u8; 8] = b"FMBMPF01";
+
+fn load_bitmap_fonts(path: &std::path::Path) -> Option<Vec<Font>> {
+    let bytes = std::fs::read(path).ok()?;
+    let mut at = 0usize;
+    let take = |at: &mut usize, n: usize| -> Option<&[u8]> {
+        let end = at.checked_add(n)?;
+        let part = bytes.get(*at..end)?;
+        *at = end;
+        Some(part)
+    };
+    if take(&mut at, 8)? != BITMAP_FONTS_MAGIC {
+        return None;
+    }
+    let u32_at = |p: &[u8]| u32::from_le_bytes(p.try_into().ok().unwrap_or([0; 4]));
+    let f32_at = |p: &[u8]| f32::from_le_bytes(p.try_into().ok().unwrap_or([0; 4]));
+    let nfonts = u32_at(take(&mut at, 4)?) as usize;
+    if nfonts > 128 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(nfonts);
+    for _ in 0..nfonts {
+        let npages = u32_at(take(&mut at, 4)?) as usize;
+        if npages > 64 {
+            return None;
+        }
+        let mut pages = Vec::with_capacity(npages);
+        for _ in 0..npages {
+            let len = u32_at(take(&mut at, 4)?) as usize;
+            if len > 4096 {
+                return None;
+            }
+            pages.push(PathBuf::from(String::from_utf8_lossy(take(&mut at, len)?).into_owned()));
+        }
+        let nglyphs = u32_at(take(&mut at, 4)?) as usize;
+        if nglyphs > 8192 {
+            return None;
+        }
+        let mut glyphs = HashMap::with_capacity(nglyphs);
+        for _ in 0..nglyphs {
+            let c = char::from_u32(u32_at(take(&mut at, 4)?))?;
+            let a = f32_at(take(&mut at, 4)?);
+            let b = f32_at(take(&mut at, 4)?);
+            let cw = f32_at(take(&mut at, 4)?);
+            let page = u32_at(take(&mut at, 4)?) as usize;
+            let uv = [f32_at(take(&mut at, 4)?), f32_at(take(&mut at, 4)?), f32_at(take(&mut at, 4)?), f32_at(take(&mut at, 4)?)];
+            let size = (f32_at(take(&mut at, 4)?), f32_at(take(&mut at, 4)?));
+            glyphs.insert(c, Glyph { a, b, c: cw, page, uv, size });
+        }
+        let texels = f32_at(take(&mut at, 4)?);
+        let nlen = u32_at(take(&mut at, 4)?) as usize;
+        if nlen > 256 {
+            return None;
+        }
+        let name = String::from_utf8_lossy(take(&mut at, nlen)?).into_owned();
+        let height = f32_at(take(&mut at, 4)?);
+        let height_virtual = f32_at(take(&mut at, 4)?);
+        out.push(Font { ttf: None, pages, glyphs, texels, bitmap: Some((name, height, height_virtual)), derived: false });
+    }
+    if at != bytes.len() {
+        return None;
+    }
+    Some(out)
+}
+
+fn save_bitmap_fonts(path: &std::path::Path, fonts: &[Font]) {
+    let mut out = Vec::new();
+    out.extend_from_slice(BITMAP_FONTS_MAGIC);
+    out.extend_from_slice(&(fonts.len() as u32).to_le_bytes());
+    for f in fonts {
+        out.extend_from_slice(&(f.pages.len() as u32).to_le_bytes());
+        for p in &f.pages {
+            let name = p.to_string_lossy();
+            let b = name.as_bytes();
+            out.extend_from_slice(&(b.len() as u32).to_le_bytes());
+            out.extend_from_slice(b);
+        }
+        let mut glyphs: Vec<(&char, &Glyph)> = f.glyphs.iter().collect();
+        glyphs.sort_by_key(|(c, _)| **c as u32);
+        out.extend_from_slice(&(glyphs.len() as u32).to_le_bytes());
+        for (c, g) in glyphs {
+            out.extend_from_slice(&(*c as u32).to_le_bytes());
+            out.extend_from_slice(&g.a.to_le_bytes());
+            out.extend_from_slice(&g.b.to_le_bytes());
+            out.extend_from_slice(&g.c.to_le_bytes());
+            out.extend_from_slice(&(g.page as u32).to_le_bytes());
+            for v in g.uv {
+                out.extend_from_slice(&v.to_le_bytes());
+            }
+            out.extend_from_slice(&g.size.0.to_le_bytes());
+            out.extend_from_slice(&g.size.1.to_le_bytes());
+        }
+        out.extend_from_slice(&f.texels.to_le_bytes());
+        let (name, height, height_virtual) = f.bitmap.clone().unwrap_or_default();
+        let b = name.as_bytes();
+        out.extend_from_slice(&(b.len() as u32).to_le_bytes());
+        out.extend_from_slice(b);
+        out.extend_from_slice(&height.to_le_bytes());
+        out.extend_from_slice(&height_virtual.to_le_bytes());
+    }
+    let Some(dir) = path.parent() else { return };
+    if std::fs::create_dir_all(dir).is_err() {
+        return;
+    }
+    let tmp = path.with_extension(format!("tmp{}", std::process::id()));
+    if std::fs::write(&tmp, &out).is_ok() {
+        let _ = std::fs::rename(&tmp, path);
+    }
 }
 
 /// Шрифт того же начертания, что `pattern`, другого кегля (`help::GetScaledFontId`): найденный

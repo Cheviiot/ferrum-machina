@@ -502,7 +502,15 @@ impl Ui {
             model: None,
         };
         model::register(game);
-        let mut ui = Ui { pointer: None, pressed_button: None, modal: None, tooltip: None, tip_areas: Vec::new(), cursor: load_cursor(game), wnds: vec![root], icons: load_icons(game, level), panes: HashMap::new(), backgrounds: Vec::new(), frames: Vec::new(), fonts: text::load_fonts(game), strings: load_strings(game, level), object_names: load_names(&crate::level::map_file(&game.root.join("data/maps").join(level), "object_names.xml"), "Object", "Name", "FullName"), model_names: load_names(&game.root.join("data/if/diz/model_names.xml"), "Item", "id", "value"), model_forms: load_forms(&game.root.join("data/if/diz/model_names.xml")), impulse_keys: impulse_keys(game), texture_sizes: Default::default(), root: 0, width, height, colors, running: HashMap::new(), base: HashMap::new(), hidden_by_animation: Default::default(), suspended: Default::default(), immediate_show: Default::default(), immediate_hide: Default::default(), sounds: Vec::new(), next_sound: 1 };
+        let cursor = load_cursor(game);
+        let icons = load_icons(game, level);
+        let fonts = text::load_fonts(game);
+        let strings = load_strings(game, level);
+        let object_names = load_names(&crate::level::map_file(&game.root.join("data/maps").join(level), "object_names.xml"), "Object", "Name", "FullName");
+        let model_names = load_names(&game.root.join("data/if/diz/model_names.xml"), "Item", "id", "value");
+        let model_forms = load_forms(&game.root.join("data/if/diz/model_names.xml"));
+        let impulse_keys = impulse_keys(game);
+        let mut ui = Ui { pointer: None, pressed_button: None, modal: None, tooltip: None, tip_areas: Vec::new(), cursor, wnds: vec![root], icons, panes: HashMap::new(), backgrounds: Vec::new(), frames: Vec::new(), fonts, strings, object_names, model_names, model_forms, impulse_keys, texture_sizes: Default::default(), root: 0, width, height, colors, running: HashMap::new(), base: HashMap::new(), hidden_by_animation: Default::default(), suspended: Default::default(), immediate_show: Default::default(), immediate_hide: Default::default(), sounds: Vec::new(), next_sound: 1 };
         ui.load_frames(game);
         ui
     }

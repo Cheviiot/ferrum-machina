@@ -247,7 +247,22 @@ pub(super) fn ttf(face: &str, height: f32, style: u32) -> Option<Font> {
     if let Some(hit) = CACHE.get_or_init(|| Mutex::new(HashMap::new())).lock().unwrap_or_else(|e| e.into_inner()).get(&cache_key) {
         return hit.clone();
     }
-    let render = || -> Option<Font> {
+    let page_prefix = format!("mem:font/{face}_{style}_{height}_x{k}");
+    // Тёплый запуск: готовые атласы и метрики шрифтов — с диска (на эмуляторе растеризация Arial 16/14
+    // занимает ~0,14 с). Ключ — версия формата, имя/кегль/начертание и масштаб растра.
+    let mut hash = crate::render::fnv1a64(b"fmfont-v1");
+    for part in [face.as_bytes(), &height.to_bits().to_le_bytes(), &style.to_le_bytes(), &k.to_bits().to_le_bytes()] {
+        hash ^= crate::render::fnv1a64(part);
+        hash = hash.rotate_left(13).wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    let cache_path = super::font_cache_dir().map(|d| d.join(format!("font_{hash:016x}.bin")));
+    if let Some(path) = &cache_path {
+        if let Some(font) = load_font_cache(path, &page_prefix, k) {
+            CACHE.get_or_init(|| Mutex::new(HashMap::new())).lock().unwrap_or_else(|e| e.into_inner()).insert(cache_key, Some(font.clone()));
+            return Some(font);
+        }
+    }
+    let render = || -> Option<(Font, Vec<Vec<u8>>)> {
     let y = height * k;
     let pixel = (96.0 * y * 0.013_888_889f32).round_ties_even().max(1.0);
     let resolved = resolve_font(face, style)?;
@@ -275,10 +290,10 @@ pub(super) fn ttf(face: &str, height: f32, style: u32) -> Option<Font> {
 
     let mut glyphs = HashMap::new();
     let mut pages: Vec<PathBuf> = Vec::new();
+    let mut page_pixels: Vec<Vec<u8>> = Vec::new();
     let mut alpha = vec![0u8; (PAGE * PAGE) as usize];
     let (mut pen_x, mut pen_y, mut row_h) = (GUTTER, GUTTER, 0i32);
-    let key = format!("mem:font/{face}_{style}_{height}_x{k}");
-    let flush = |alpha: &mut Vec<u8>, pages: &mut Vec<PathBuf>| {
+    let flush = |alpha: &mut Vec<u8>, pages: &mut Vec<PathBuf>, page_pixels: &mut Vec<Vec<u8>>| {
         if pages.is_empty() && alpha.iter().all(|&a| a == 0) {
             return;
         }
@@ -286,8 +301,9 @@ pub(super) fn ttf(face: &str, height: f32, style: u32) -> Option<Font> {
         for (i, &a) in alpha.iter().enumerate() {
             rgba[i * 4 + 3] = a;
         }
-        let path = PathBuf::from(format!("{key}_{:02}", pages.len()));
-        register_memory_texture(path.clone(), Texture::from_rgba(PAGE as u32, PAGE as u32, rgba));
+        let path = PathBuf::from(format!("{page_prefix}_{:02}", pages.len()));
+        register_memory_texture(path.clone(), Texture::from_rgba(PAGE as u32, PAGE as u32, rgba.clone()));
+        page_pixels.push(rgba);
         pages.push(path);
         alpha.fill(0);
     };
@@ -322,7 +338,7 @@ pub(super) fn ttf(face: &str, height: f32, style: u32) -> Option<Font> {
             row_h = 0;
         }
         if pen_y + cell_h + GUTTER > PAGE {
-            flush(&mut alpha, &mut pages);
+            flush(&mut alpha, &mut pages, &mut page_pixels);
             (pen_x, pen_y, row_h) = (GUTTER, GUTTER, 0);
         }
         row_h = row_h.max(cell_h);
@@ -355,10 +371,100 @@ pub(super) fn ttf(face: &str, height: f32, style: u32) -> Option<Font> {
         });
         pen_x += cell_w + GUTTER;
     }
-    flush(&mut alpha, &mut pages);
-    Some(Font { ttf: None, pages, glyphs, texels: k, bitmap: None, derived: false })
+    flush(&mut alpha, &mut pages, &mut page_pixels);
+    Some((Font { ttf: None, pages, glyphs, texels: k, bitmap: None, derived: false }, page_pixels))
     };
     let result = render();
+    if let (Some((font, pages)), Some(path)) = (&result, &cache_path) {
+        save_font_cache(path, font, pages);
+    }
+    let result = result.map(|(font, _)| font);
     CACHE.get_or_init(|| Mutex::new(HashMap::new())).lock().unwrap_or_else(|e| e.into_inner()).insert(cache_key, result.clone());
     result
+}
+
+const FONT_CACHE_MAGIC: &[u8; 8] = b"FMFONT01";
+
+fn load_font_cache(path: &std::path::Path, page_prefix: &str, k: f32) -> Option<Font> {
+    let bytes = std::fs::read(path).ok()?;
+    let mut at = 0usize;
+    let take = |at: &mut usize, n: usize| -> Option<&[u8]> {
+        let end = at.checked_add(n)?;
+        let part = bytes.get(*at..end)?;
+        *at = end;
+        Some(part)
+    };
+    if take(&mut at, 8)? != FONT_CACHE_MAGIC {
+        return None;
+    }
+    let u32_at = |part: &[u8]| u32::from_le_bytes(part.try_into().ok().unwrap_or([0; 4]));
+    let f32_at = |part: &[u8]| f32::from_le_bytes(part.try_into().ok().unwrap_or([0; 4]));
+    let n = u32_at(take(&mut at, 4)?) as usize;
+    if n > 4096 {
+        return None;
+    }
+    let mut glyphs = HashMap::with_capacity(n);
+    for _ in 0..n {
+        let c = char::from_u32(u32_at(take(&mut at, 4)?))?;
+        let a = f32_at(take(&mut at, 4)?);
+        let b = f32_at(take(&mut at, 4)?);
+        let cw = f32_at(take(&mut at, 4)?);
+        let page = u32_at(take(&mut at, 4)?) as usize;
+        let uv = [f32_at(take(&mut at, 4)?), f32_at(take(&mut at, 4)?), f32_at(take(&mut at, 4)?), f32_at(take(&mut at, 4)?)];
+        let size = (f32_at(take(&mut at, 4)?), f32_at(take(&mut at, 4)?));
+        glyphs.insert(c, Glyph { a, b, c: cw, page, uv, size });
+    }
+    let page_count = u32_at(take(&mut at, 4)?) as usize;
+    if page_count > 64 {
+        return None;
+    }
+    let expect = (PAGE as usize) * (PAGE as usize) * 4;
+    let mut pages = Vec::with_capacity(page_count);
+    for i in 0..page_count {
+        let len = u32_at(take(&mut at, 4)?) as usize;
+        if len != expect {
+            return None;
+        }
+        let pixels = take(&mut at, len)?.to_vec();
+        let path = PathBuf::from(format!("{page_prefix}_{i:02}"));
+        register_memory_texture(path.clone(), Texture::from_rgba(PAGE as u32, PAGE as u32, pixels));
+        pages.push(path);
+    }
+    if at != bytes.len() {
+        return None;
+    }
+    Some(Font { ttf: None, pages, glyphs, texels: k, bitmap: None, derived: false })
+}
+
+fn save_font_cache(path: &std::path::Path, font: &Font, pages: &[Vec<u8>]) {
+    let mut out = Vec::new();
+    out.extend_from_slice(FONT_CACHE_MAGIC);
+    let mut glyphs: Vec<(&char, &Glyph)> = font.glyphs.iter().collect();
+    glyphs.sort_by_key(|(c, _)| **c as u32);
+    out.extend_from_slice(&(glyphs.len() as u32).to_le_bytes());
+    for (c, g) in glyphs {
+        out.extend_from_slice(&(*c as u32).to_le_bytes());
+        out.extend_from_slice(&g.a.to_le_bytes());
+        out.extend_from_slice(&g.b.to_le_bytes());
+        out.extend_from_slice(&g.c.to_le_bytes());
+        out.extend_from_slice(&(g.page as u32).to_le_bytes());
+        for v in g.uv {
+            out.extend_from_slice(&v.to_le_bytes());
+        }
+        out.extend_from_slice(&g.size.0.to_le_bytes());
+        out.extend_from_slice(&g.size.1.to_le_bytes());
+    }
+    out.extend_from_slice(&(pages.len() as u32).to_le_bytes());
+    for pixels in pages {
+        out.extend_from_slice(&(pixels.len() as u32).to_le_bytes());
+        out.extend_from_slice(pixels);
+    }
+    let Some(dir) = path.parent() else { return };
+    if std::fs::create_dir_all(dir).is_err() {
+        return;
+    }
+    let tmp = path.with_extension(format!("tmp{}", std::process::id()));
+    if std::fs::write(&tmp, &out).is_ok() {
+        let _ = std::fs::rename(&tmp, path);
+    }
 }

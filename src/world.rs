@@ -668,7 +668,8 @@ fn world_static(game: &Game) -> Rc<WorldStatic> {
         let items = Rc::new(Catalog::load(game));
         let affixes = Rc::new(crate::affix::Affixes::load(game, &items.resources));
         let gadget_db = Rc::new(crate::gadgets::Db::load(game, &items.resources));
-        let matrices = game.prototype_names().filter_map(|n| Some((n.to_ascii_lowercase(), game.prototype_attr(n, "DecisionMatrix")?.to_string()))).collect();
+        let names: Vec<&str> = game.prototype_names().collect();
+        let matrices = names.iter().filter_map(|&n| Some((n.to_ascii_lowercase(), game.prototype_attr(n, "DecisionMatrix")?.to_string()))).collect();
         let polyline = |name: &str| -> Option<Vec<glam::Vec2>> {
             game.prototype(name)
                 .and_then(|p| p.child("Polyline"))
@@ -682,9 +683,9 @@ fn world_static(game: &Game) -> Rc<WorldStatic> {
                 Some((n.to_ascii_lowercase(), polyline(&formation)?))
             })
             .collect();
-        let classes = game.prototype_names().map(|n| (n.to_ascii_lowercase(), game.prototype_attr(n, "Class").unwrap_or("").to_string())).collect();
+        let classes = names.iter().copied().map(|n| (n.to_ascii_lowercase(), game.prototype_attr(n, "Class").unwrap_or("").to_string())).collect();
         let default_parts = Rc::new(
-            game.prototype_names()
+            names.iter().copied()
                 .filter_map(|n| {
                     let mut parts: Vec<(String, String)> = crate::generator::default_parts(game, n).into_iter().filter(|(_, p)| !p.is_empty()).collect();
                     parts.sort();
@@ -692,20 +693,20 @@ fn world_static(game: &Game) -> Rc<WorldStatic> {
                 })
                 .collect(),
         );
-        let slot_trees = Rc::new(game.prototype_names().map(|n| (n.to_ascii_lowercase(), crate::generator::slots(game, n))).filter(|(_, s)| !s.is_empty()).collect());
-        let load_points = Rc::new(game.prototype_names().map(|n| (n.to_ascii_lowercase(), crate::generator::load_points(game, n))).filter(|(_, l)| !l.is_empty()).collect());
-        let mass_defaults = Rc::new(game.prototype_names().map(|n| (n.to_ascii_lowercase(), game.prototype_f32(n, "Mass").unwrap_or(1.0))).collect());
+        let slot_trees = Rc::new(names.iter().copied().map(|n| (n.to_ascii_lowercase(), crate::generator::slots(game, n))).filter(|(_, s)| !s.is_empty()).collect());
+        let load_points = Rc::new(names.iter().copied().map(|n| (n.to_ascii_lowercase(), crate::generator::load_points(game, n))).filter(|(_, l)| !l.is_empty()).collect());
+        let mass_defaults = Rc::new(names.iter().copied().map(|n| (n.to_ascii_lowercase(), game.prototype_f32(n, "Mass").unwrap_or(1.0))).collect());
         let initial_bindings = crate::input::Bindings::load(game);
         let mut property_defaults = HashMap::new();
-        for proto in game.prototype_names() {
+        for proto in names.iter().copied() {
             let class = game.prototype_attr(proto, "Class").unwrap_or("");
             for (id, name) in crate::script::api::property_entries(class) {
                 if let Some(value) = game.prototype_attr(proto, name) { property_defaults.insert((proto.to_ascii_lowercase(), id), value.into()); }
             }
         }
-        let submarine_prototypes = game.prototype_names().filter(|n| game.prototype_attr(n, "Class") == Some("Submarine"))
+        let submarine_prototypes = names.iter().copied().filter(|n| game.prototype_attr(n, "Class") == Some("Submarine"))
             .map(|n| (n.to_ascii_lowercase(), crate::script::submarine_api::Props::load(game, n))).collect();
-        let intersection_radii = game.prototype_names().filter_map(|n| game.prototype_f32(n, "IntersectionRadius").map(|r| (n.to_ascii_lowercase(), r))).collect();
+        let intersection_radii = names.iter().copied().filter_map(|n| game.prototype_f32(n, "IntersectionRadius").map(|r| (n.to_ascii_lowercase(), r))).collect();
         let prefab_children = game
             .prototype_names()
             .filter(|n| game.prototype_attr(n, "Class") == Some("ObjPrefab"))

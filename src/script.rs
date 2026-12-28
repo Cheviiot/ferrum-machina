@@ -2885,12 +2885,49 @@ impl Script {
     /// Lua с загруженными скриптами игры (`core.lua`, затем `server.lua`) и триггерами карты.
     pub fn new(root: &Path, world: World, map_dir: &Path) -> Result<Self> {
         let bindings = world.initial_bindings.clone();
-        let lua = Lua::new();
+        // Таблицы мира, граф узлов, квесты и описание карты читаются с диска независимо друг от друга: грузим
+        // их параллельно, а на главном потоке в это время создаётся Lua-машина.
+        let (pass_size, pass_cell) = (world.level_size, world.pass_cell);
+        let journal_path = root.join(
+            crate::game::read_config(root).get("pathtoquestinfo").map(String::as_str).unwrap_or("data/if/diz/QuestInfoGlobal.xml").replace('\\', "/"),
+        );
+        let quests_path = xml::load_shared(&root.join("data/gamedata/globalproperties.xml"))
+            .ok()
+            .and_then(|d| find_attr(&d, "Quests"))
+            .unwrap_or_else(|| "data/gamedata/Quests.xml".into());
+        let quests_file = root.join(quests_path.replace('\\', "/"));
+        let (lua, cine, tactics, combat_props, graph, journal, levels, passmap, loaded_quests, quest_states_doc) = std::thread::scope(|scope| {
+            let h_tactics = scope.spawn(|| combat::Tactics::load(root));
+            let gp = root.join("data/gamedata/globalproperties.xml");
+            let h_props = scope.spawn(move || combat::Props::load(&gp));
+            let h_graph = scope.spawn(|| node_api::Graph::load(root, map_dir));
+            let h_journal = scope.spawn(move || crate::journal::Journal::new(crate::journal::QuestInfos::load(&journal_path)));
+            let h_levels = scope.spawn(|| crate::levelinfo::LevelInfos::load(root));
+            let pass_file = crate::level::map_file(map_dir, "passmap.raw");
+            let h_pass = scope.spawn(move || crate::squad::PassMap::load(&pass_file, pass_size, pass_cell));
+            let h_quests = scope.spawn(move || crate::quests::Quests::load(&quests_file));
+            let h_states = scope.spawn(|| xml::load(&crate::level::map_file(map_dir, "QuestStates.xml")).ok());
+            let lua = Lua::new();
+            // Киноописание содержит `Rc<dyn Fn>` (не Send) — готовим на главном потоке, пока грузятся таблицы.
+            let cine = new_cinematic(root, map_dir);
+            (
+                lua,
+                cine,
+                h_tactics.join().unwrap(),
+                h_props.join().unwrap(),
+                h_graph.join().unwrap(),
+                h_journal.join().unwrap(),
+                h_levels.join().unwrap(),
+                h_pass.join().unwrap(),
+                h_quests.join().unwrap(),
+                h_states.join().unwrap(),
+            )
+        });
         let shared = Rc::new(RefCell::new(Shared {
             world,
             triggers: Vec::new(),
             report: Report::default(),
-            cine: new_cinematic(root, map_dir),
+            cine,
             cine_events: Vec::new(),
             cine_poses: HashMap::new(),
             console: ConsoleIo::default(),
@@ -2903,9 +2940,9 @@ impl Script {
             funcs: Vec::new(),
             ais: HashMap::new(),
             teams: HashMap::new(),
-            passmap: None,
-            tactics: combat::Tactics::load(root),
-            combat: combat::Props::load(&root.join("data/gamedata/globalproperties.xml")),
+            passmap,
+            tactics,
+            combat: combat_props,
             roles: HashMap::new(),
             on_paths: Default::default(),
             fighters: HashMap::new(),
@@ -2934,7 +2971,7 @@ impl Script {
             binding_resets: Vec::new(),
             dump_scene: Vec::new(),
             dump_sound: false,
-            graph: node_api::Graph::load(root, map_dir),
+            graph,
             submarines: BTreeMap::new(),
             video: None,
             effects: Vec::new(),
@@ -2944,25 +2981,14 @@ impl Script {
             save_allowed: true,
             messages: Vec::new(),
             talk: Talk::default(),
-            journal: crate::journal::Journal::new(crate::journal::QuestInfos::load(&root.join(
-                crate::game::read_config(root).get("pathtoquestinfo").map(String::as_str).unwrap_or("data/if/diz/QuestInfoGlobal.xml").replace('\\', "/"),
-            ))),
-            levels: crate::levelinfo::LevelInfos::load(root),
+            journal,
+            levels,
             ask: None,
             passage: None,
         }));
         lua.set_app_data(shared.clone());
-        {
-            let mut sh = shared.borrow_mut();
-            let (size, cell) = (sh.world.level_size, sh.world.pass_cell);
-            sh.passmap = crate::squad::PassMap::load(&crate::level::map_file(map_dir, "passmap.raw"), size, cell);
-        }
         // Квесты (`Server::Init`): описания из `Quests` в `globalproperties.xml`.
-        let quests_path = xml::load_shared(&root.join("data/gamedata/globalproperties.xml"))
-            .ok()
-            .and_then(|d| find_attr(&d, "Quests"))
-            .unwrap_or_else(|| "data/gamedata/Quests.xml".into());
-        let quests = Rc::new(crate::quests::QuestStates::new(Rc::new(crate::quests::Quests::load(&root.join(quests_path.replace('\\', "/"))))));
+        let quests = Rc::new(crate::quests::QuestStates::new(Rc::new(loaded_quests)));
         lua.set_app_data(quests.clone());
         let mut script = Script { lua, root: root.to_path_buf(), shared, quests, waiting: None, saved_maps: HashMap::new(), passing_teams: Vec::new() };
         script.install().map_err(|e| anyhow::anyhow!("{e}"))?;
@@ -2972,8 +2998,7 @@ impl Script {
         script.run_file("data\\scripts\\server.lua");
         // Состояния квестов карты (`Server::Load`, до сцены и триггеров): обработчики «можно дать»
         // квестов без предшественников исполняются уже здесь.
-        let states = xml::load(&crate::level::map_file(map_dir, "QuestStates.xml")).ok();
-        script.quests.load(&LuaEnv(&script.lua), states.as_ref());
+        script.quests.load(&LuaEnv(&script.lua), quest_states_doc.as_ref());
         {
             let q = &script.quests;
             let n = q.quests.list.len() as i32;

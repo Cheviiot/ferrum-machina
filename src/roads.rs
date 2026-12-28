@@ -11,6 +11,7 @@ use crate::level::Terrain;
 use glam::Vec3;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 /// Связи узла в порядке оригинала: вперёд, назад и две поперечные.
 const LINKS: [&str; 4] = ["FwdZLink", "BackZLink", "FwdXLink", "BackXLink"];
@@ -45,7 +46,7 @@ pub struct RoadBatch {
 
 struct Set {
     /// Модели по типу куска: 0 прямой, 1 T-перекрёсток, 2 X-перекрёсток, 3 конец.
-    models: [Vec<gam::Model>; 4],
+    models: [Vec<Arc<gam::Model>>; 4],
     min_x: [f32; 4],
     max_x: [f32; 4],
     size_z: [f32; 4],
@@ -77,18 +78,55 @@ fn load_sets(game: &Game, path: &Path) -> (Vec<Set>, HashMap<String, usize>) {
     let mut sets = Vec::new();
     let mut names = HashMap::new();
     let Ok(root) = xml::load(path) else { return (sets, names) };
+    // Сначала списки моделей наборов, затем все уникальные файлы разбираются параллельно: у крупных карт
+    // дорожные наборы ссылаются на десятки `.gam` (один и тот же файл бывает в нескольких типах куска), и
+    // последовательный разбор занимал основную долю `Level::load` (~0,23 с на Android).
+    struct RawSet {
+        name: Option<String>,
+        trace: Option<String>,
+        items: Vec<(usize, PathBuf)>,
+    }
+    let mut raw: Vec<RawSet> = Vec::new();
+    let mut unique: Vec<PathBuf> = Vec::new();
     for set_el in root.children_named("Set") {
         let trace = set_el.attr("WheelTrace").map(str::trim).filter(|t| !t.is_empty()).map(str::to_string);
-        let mut set = Set { models: Default::default(), min_x: [0.0; 4], max_x: [0.0; 4], size_z: [1.0; 4], min_z: [0.0; 4], max_z: [0.0; 4], bounds: Default::default(), fakes: Default::default(), trace };
+        let mut items = Vec::new();
         for item in set_el.children_named("Item") {
             let kind = item.attr("type").and_then(|t| t.trim().parse::<usize>().ok()).unwrap_or(0);
             let Some(file) = item.attr("model") else { continue };
             if kind > 3 {
                 continue;
             }
-            let Ok(model) = gam::Model::load(&game.resolve(file)) else { continue };
+            let file = game.resolve(file);
+            if !unique.iter().any(|p| p == &file) {
+                unique.push(file.clone());
+            }
+            items.push((kind, file));
+        }
+        raw.push(RawSet { name: set_el.attr("name").map(str::to_string), trace, items });
+    }
+    let loaded: HashMap<PathBuf, Arc<gam::Model>> = if unique.is_empty() {
+        HashMap::new()
+    } else {
+        let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).clamp(1, 8).min(unique.len());
+        let chunk = unique.len().div_ceil(threads);
+        let parts: Vec<Vec<(PathBuf, gam::Model)>> = std::thread::scope(|scope| {
+            let handles: Vec<_> = unique
+                .chunks(chunk)
+                .map(|part| {
+                    scope.spawn(move || -> Vec<(PathBuf, gam::Model)> { part.iter().filter_map(|p| gam::Model::load(p).ok().map(|m| (p.clone(), m))).collect() })
+                })
+                .collect();
+            handles.into_iter().map(|h| h.join().unwrap_or_else(|_| std::panic::resume_unwind(Box::new("поток моделей дорог")))).collect()
+        });
+        parts.into_iter().flatten().map(|(p, m)| (p, Arc::new(m))).collect()
+    };
+    for raw_set in raw {
+        let mut set = Set { models: Default::default(), min_x: [0.0; 4], max_x: [0.0; 4], size_z: [1.0; 4], min_z: [0.0; 4], max_z: [0.0; 4], bounds: Default::default(), fakes: Default::default(), trace: raw_set.trace };
+        for (kind, path) in &raw_set.items {
+            let Some(model) = loaded.get(path) else { continue };
             // Габариты типа задаёт его первая модель.
-            if set.models[kind].is_empty() {
+            if set.models[*kind].is_empty() {
                 if let Some(mesh) = model.meshes.first() {
                     let (mut min_x, mut max_x, mut min_z, mut max_z) = (f32::MAX, f32::MIN, f32::MAX, f32::MIN);
                     for v in &mesh.vertices {
@@ -97,13 +135,13 @@ fn load_sets(game: &Game, path: &Path) -> (Vec<Set>, HashMap<String, usize>) {
                         min_z = min_z.min(v.pos[2]);
                         max_z = max_z.max(v.pos[2]);
                     }
-                    set.min_x[kind] = min_x;
-                    set.max_x[kind] = max_x;
-                    set.size_z[kind] = (max_z - min_z).max(0.001);
-                    (set.min_z[kind], set.max_z[kind]) = (min_z, max_z);
+                    set.min_x[*kind] = min_x;
+                    set.max_x[*kind] = max_x;
+                    set.size_z[*kind] = (max_z - min_z).max(0.001);
+                    (set.min_z[*kind], set.max_z[*kind]) = (min_z, max_z);
                 }
             }
-            set.models[kind].push(model);
+            set.models[*kind].push(model.clone());
         }
         for kind in 0..4 {
             for model in &set.models[kind] {
@@ -112,7 +150,7 @@ fn load_sets(game: &Game, path: &Path) -> (Vec<Set>, HashMap<String, usize>) {
                 set.fakes[kind].push(fakes);
             }
         }
-        if let Some(name) = set_el.attr("name") {
+        if let Some(name) = raw_set.name {
             names.entry(name.to_ascii_lowercase()).or_insert(sets.len());
         }
         sets.push(set);

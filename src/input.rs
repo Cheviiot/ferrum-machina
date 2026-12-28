@@ -28,6 +28,11 @@ pub struct Bindings {
 }
 
 impl Bindings {
+    /// Пустая раскладка (до фонового чтения или когда раскладка не нужна: прогон без окна).
+    pub fn empty() -> Self {
+        Self { list: Vec::new() }
+    }
+
     /// GameImpulse::HandleBinding: неизвестная часть набора пропускается; нужен хотя бы один правильный ключ.
     pub(crate) fn native_binding(&mut self, mode: &str, keys: &[String], impulse: &str, unbind: bool) -> i32 {
         if !MODES.contains(&mode) || impulse_id(impulse).is_none() { return 0 }
@@ -74,7 +79,7 @@ impl Bindings {
                 if let Some(bindings) = cached {
                     return bindings;
                 }
-                match run(&bytes) {
+                match run_bindings(&bytes) {
                     Ok(list) if !list.is_empty() => {
                         println!("раскладка клавиш: {} ({} привязок)", file.display(), list.len());
                         let bindings = Bindings { list };
@@ -94,7 +99,7 @@ impl Bindings {
     /// Раскладка по умолчанию (`LoadFromDefaults`: `pathToDefaultKeyBindings`).
     pub fn defaults(game: &Game) -> Self {
         let file = game.config_str("pathToDefaultKeyBindings").map_or_else(|| game.root.join("data/scripts/defaultkeybindings.lua"), |p| game.root.join(p.replace('\\', "/")));
-        let list = std::fs::read(&file).ok().and_then(|b| run(&b).ok()).unwrap_or_default();
+        let list = std::fs::read(&file).ok().and_then(|b| run_bindings(&b).ok()).unwrap_or_default();
         Bindings { list }
     }
 
@@ -193,6 +198,183 @@ pub(crate) fn run(bytes: &[u8]) -> mlua::Result<Vec<Binding>> {
     lua.load(bytes).set_name("keybindings").exec()?;
     let out = list.borrow().clone();
     Ok(out)
+}
+
+/// Простой файл раскладки (`IMPULSES:UnbindAll()`, `BindKey1..3`, `UnbindKey1..3` с строковыми аргументами),
+/// который пишут `Bindings::to_lua` и `defaultkeybindings.lua`. Разбор без Lua-машины (на Android она ~0,1 с);
+/// всё остальное (переменные, циклы, `GET_GLOBAL_OBJECT`) возвращает `None` — тогда работает `run` с Lua.
+fn parse_simple_bindings(bytes: &[u8]) -> Option<Vec<Binding>> {
+    fn ws(b: &[u8], i: &mut usize) -> bool {
+        loop {
+            while *i < b.len() && matches!(b[*i], b' ' | b'\t' | b'\r' | b'\n') {
+                *i += 1;
+            }
+            if *i + 1 < b.len() && b[*i] == b'-' && b[*i + 1] == b'-' {
+                if *i + 2 < b.len() && b[*i + 2] == b'[' {
+                    return false;
+                }
+                while *i < b.len() && b[*i] != b'\n' {
+                    *i += 1;
+                }
+                continue;
+            }
+            return true;
+        }
+    }
+    fn ident<'a>(b: &'a [u8], i: &mut usize) -> &'a [u8] {
+        let start = *i;
+        while *i < b.len() && (b[*i].is_ascii_alphanumeric() || b[*i] == b'_') {
+            *i += 1;
+        }
+        &b[start..*i]
+    }
+    fn string(b: &[u8], i: &mut usize) -> Option<String> {
+        if *i >= b.len() || b[*i] != b'"' {
+            return None;
+        }
+        *i += 1;
+        let mut out = Vec::new();
+        while *i < b.len() {
+            let c = b[*i];
+            *i += 1;
+            match c {
+                b'"' => return Some(String::from_utf8_lossy(&out).into_owned()),
+                b'\\' => {
+                    let e = *b.get(*i)?;
+                    *i += 1;
+                    out.push(match e {
+                        b'n' => b'\n',
+                        b't' => b'\t',
+                        b'r' => b'\r',
+                        other => other,
+                    });
+                }
+                _ => out.push(c),
+            }
+        }
+        None
+    }
+    fn expect(b: &[u8], i: &mut usize, c: u8) -> bool {
+        if b.get(*i) == Some(&c) {
+            *i += 1;
+            true
+        } else {
+            false
+        }
+    }
+    let mut out = Bindings::default();
+    let mut i = 0usize;
+    if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
+        i = 3;
+    }
+    let mut any = false;
+    loop {
+        if !ws(bytes, &mut i) {
+            return None;
+        }
+        if i >= bytes.len() {
+            break;
+        }
+        any = true;
+        if ident(bytes, &mut i) != b"IMPULSES" {
+            return None;
+        }
+        if !ws(bytes, &mut i) {
+            return None;
+        }
+        // Стандартная шапка `defaultkeybindings.lua`: `IMPULSES = GET_GLOBAL_OBJECT "IMPULSES"` — в простом
+        // разборе она ничего не делает (таблица `IMPULSES` и так уже есть).
+        if expect(bytes, &mut i, b'=') {
+            if !ws(bytes, &mut i) || ident(bytes, &mut i) != b"GET_GLOBAL_OBJECT" || !ws(bytes, &mut i) {
+                return None;
+            }
+            if string(bytes, &mut i).as_deref() != Some("IMPULSES") {
+                return None;
+            }
+            if !ws(bytes, &mut i) {
+                return None;
+            }
+            if expect(bytes, &mut i, b';') {
+                continue;
+            }
+            if i >= bytes.len() {
+                break;
+            }
+            continue;
+        }
+        if !expect(bytes, &mut i, b':') || !ws(bytes, &mut i) {
+            return None;
+        }
+        let method = ident(bytes, &mut i);
+        if method.is_empty() || !ws(bytes, &mut i) || !expect(bytes, &mut i, b'(') || !ws(bytes, &mut i) {
+            return None;
+        }
+        let n = match method {
+            b"UnbindAll" => {
+                if !expect(bytes, &mut i, b')') {
+                    return None;
+                }
+                out.list.clear();
+                0
+            }
+            m if m.starts_with(b"BindKey") || m.starts_with(b"UnbindKey") => {
+                let unbind = m.starts_with(b"UnbindKey");
+                let arity = match &m[if unbind { 9 } else { 7 }..] {
+                    b"1" => 1usize,
+                    b"2" => 2,
+                    b"3" => 3,
+                    _ => return None,
+                };
+                let mut args = Vec::with_capacity(arity + 2);
+                loop {
+                    args.push(string(bytes, &mut i)?);
+                    if !ws(bytes, &mut i) {
+                        return None;
+                    }
+                    if expect(bytes, &mut i, b',') {
+                        if !ws(bytes, &mut i) {
+                            return None;
+                        }
+                        continue;
+                    }
+                    if expect(bytes, &mut i, b')') {
+                        break;
+                    }
+                    return None;
+                }
+                if args.len() != arity + 2 {
+                    return None;
+                }
+                let (mode, keys, impulse) = (&args[0], &args[1..1 + arity], &args[1 + arity]);
+                if unbind {
+                    out.native_binding(mode, keys, impulse, true);
+                } else {
+                    out.list.push(Binding { mode: mode.clone(), keys: keys.to_vec(), impulse: impulse.clone() });
+                }
+                0
+            }
+            _ => return None,
+        };
+        let _ = n;
+        if !ws(bytes, &mut i) {
+            return None;
+        }
+        if expect(bytes, &mut i, b';') {
+            continue;
+        }
+    }
+    if !any {
+        return Some(Vec::new());
+    }
+    Some(out.list)
+}
+
+/// Разбор раскладки: простой файл — без Lua-машины, сложный — настоящим Lua (`run`).
+fn run_bindings(bytes: &[u8]) -> mlua::Result<Vec<Binding>> {
+    if let Some(list) = parse_simple_bindings(bytes) {
+        return Ok(list);
+    }
+    run(bytes)
 }
 
 /// Один и тот же набор клавиш без учёта порядка.

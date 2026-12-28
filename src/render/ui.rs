@@ -63,15 +63,24 @@ fn memory_texture(path: &std::path::Path) -> Option<std::sync::Arc<dds::Texture>
     MEMORY.lock().ok()?.as_ref()?.get(path).cloned()
 }
 
-pub struct UiPass {
+/// Общая часть проходов интерфейса (конвейер, разметка, сэмплеры): при загрузке/переезде создаётся
+/// заставка со своим `UiPass`, затем рендер карты — одним устройством и форматом. Кэш избавляет от
+/// повторной сборки конвейера UI (на эмуляторе это заметная доля первого кадра заставки).
+struct UiBase {
     pipeline: wgpu::RenderPipeline,
     layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
+    repeat_sampler: wgpu::Sampler,
+    font_sampler: wgpu::Sampler,
+}
+
+static UI_BASE: std::sync::Mutex<Option<(wgpu::Device, wgpu::TextureFormat, std::sync::Arc<UiBase>)>> = std::sync::Mutex::new(None);
+
+pub struct UiPass {
+    base: std::sync::Arc<UiBase>,
     white: wgpu::BindGroup,
     /// Текстуры по пути: привязка со сэмплером «до края» и с повтором.
     textures: HashMap<PathBuf, Option<Texture>>,
-    repeat_sampler: wgpu::Sampler,
-    font_sampler: wgpu::Sampler,
     /// Текстуры, нарисованные на видеокарте (окна с моделями): ключ спрайта и привязка.
     pub gpu: HashMap<PathBuf, wgpu::BindGroup>,
     /// Спрайты на ближайший кадр и размер пространства интерфейса.
@@ -120,7 +129,7 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
 "#;
 
 impl UiPass {
-    pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, format: wgpu::TextureFormat) -> Self {
+    fn create_base(device: &wgpu::Device, format: wgpu::TextureFormat) -> UiBase {
         let module = crate::render::cached_shader_module(device, (SHADER).to_string());
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("ui"),
@@ -131,7 +140,12 @@ impl UiPass {
                     ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false },
                     count: None,
                 },
-                wgpu::BindGroupLayoutEntry { binding: 1, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering), count: None },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
             ],
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("ui"), bind_group_layouts: &[&layout], push_constant_ranges: &[] });
@@ -160,9 +174,9 @@ impl UiPass {
             multiview: None,
             cache: crate::render::pipeline_cache_ref(),
         });
-        // Текстуры интерфейса растягиваются линейно. Повтор (`TM_WRAP` 3) нужен только спрайтам, чьи координаты текстуры
-        // выходят за 0…1 (полосы с повтором): у остальных линейная выборка на краю подмешивала бы противоположный край
-        // текстуры — тонкие тёмные линии по краям окон. Им — сэмплер «до края».
+        // Текстуры интерфейса растягиваются линейно. Повтор (`TM_WRAP` 3) нужен только спрайтам, чьи координаты
+        // текстуры выходят за 0…1 (полосы с повтором): у остальных линейная выборка на краю подмешивала бы
+        // противоположный край текстуры — тонкие тёмные линии по краям окон. Им — сэмплер «до края».
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             address_mode_u: wgpu::AddressMode::ClampToEdge,
             address_mode_v: wgpu::AddressMode::ClampToEdge,
@@ -185,9 +199,24 @@ impl UiPass {
             lod_max_clamp: 2.0,
             ..Default::default()
         });
+        UiBase { pipeline, layout, sampler, repeat_sampler, font_sampler }
+    }
+
+    pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, format: wgpu::TextureFormat) -> Self {
+        let base = {
+            let mut cache = UI_BASE.lock().unwrap_or_else(|e| e.into_inner());
+            let fresh = cache.as_ref().is_none_or(|(d, f, _)| d != device || *f != format);
+            if fresh {
+                let base = std::sync::Arc::new(Self::create_base(device, format));
+                *cache = Some((device.clone(), format, base.clone()));
+                base
+            } else {
+                cache.as_ref().expect("кэш UI").2.clone()
+            }
+        };
         let white_view = super::upload_texture(device, queue, &dds::Texture::from_rgba(1, 1, vec![255; 4]));
-        let white = Self::bind(device, &layout, &sampler, &white_view);
-        UiPass { pipeline, layout, sampler, repeat_sampler, font_sampler, white, textures: HashMap::new(), gpu: HashMap::new(), sprites: Vec::new(), space: crate::ui::layout::space(),
+        let white = Self::bind(device, &base.layout, &base.sampler, &white_view);
+        UiPass { base, white, textures: HashMap::new(), gpu: HashMap::new(), sprites: Vec::new(), space: crate::ui::layout::space(),
             vertices: Vec::new(), uploaded_vertices: Vec::new(), batches: Vec::new(), vertex_buffer: None, video: None }
     }
 
@@ -229,7 +258,7 @@ impl UiPass {
 
     /// Привязка текстуры с видеокарты для спрайтов (`gpu`).
     pub fn bind_view(&self, device: &wgpu::Device, view: &wgpu::TextureView) -> wgpu::BindGroup {
-        Self::bind(device, &self.layout, &self.sampler, view)
+        Self::bind(device, &self.base.layout, &self.base.sampler, view)
     }
 
     fn bind(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, sampler: &wgpu::Sampler, view: &wgpu::TextureView) -> wgpu::BindGroup {
@@ -301,13 +330,13 @@ impl UiPass {
         let bind = |tex: &dds::Texture| {
             let view = super::upload_texture(device, queue, tex);
             let (clamp, repeat) = if is_font {
-                (&self.font_sampler, &self.font_sampler)
+                (&self.base.font_sampler, &self.base.font_sampler)
             } else {
-                (&self.sampler, &self.repeat_sampler)
+                (&self.base.sampler, &self.base.repeat_sampler)
             };
             Texture {
-                clamp: Self::bind(device, &self.layout, clamp, &view),
-                repeat: Self::bind(device, &self.layout, repeat, &view),
+                clamp: Self::bind(device, &self.base.layout, clamp, &view),
+                repeat: Self::bind(device, &self.base.layout, repeat, &view),
                 size: (tex.width as f32, tex.height as f32),
             }
         };
@@ -430,7 +459,7 @@ impl UiPass {
         if self.batches.is_empty() {
             return;
         }
-        pass.set_pipeline(&self.pipeline);
+        pass.set_pipeline(&self.base.pipeline);
         let size = (self.uploaded_vertices.len() * std::mem::size_of::<Vertex>()) as u64;
         pass.set_vertex_buffer(0, self.vertex_buffer.as_ref().unwrap().slice(..size));
         for batch in &self.batches {

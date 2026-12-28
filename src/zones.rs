@@ -22,7 +22,7 @@ pub struct Props {
 impl Props {
     pub fn load(path: &Path) -> Self {
         let mut p = Props { respawn_increase: 1.0 };
-        if let Ok(doc) = xml::load(path) {
+        if let Ok(doc) = xml::load_shared(path) {
             if let Some(z) = doc.child("InfectionZones") {
                 p.respawn_increase = z.attr_f32("ZoneRespawnTimeOutIncreaseCoeff").unwrap_or(p.respawn_increase);
             }

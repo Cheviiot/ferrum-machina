@@ -469,6 +469,8 @@ const WS_EDIT_QUICK_ERASE: u32 = 0x20_0000;
 pub struct Menu {
     pub ui: Ui,
     root_dir: PathBuf,
+    /// Класс окна (`uiwindows.xml`) → файл разметки: окна меню догружаются при первом показе.
+    files: HashMap<String, String>,
     main: Option<usize>,
     difficulty: Option<(usize, usize)>,
     game_wnd: usize,
@@ -621,46 +623,15 @@ impl Menu {
                 }
             }
         }
-        // Разбор XML окон меню — параллельно сборке `Ui::new` (там свои XML: рамки/шрифты/схема): все окна
-        // дальше берутся из общего кэша `xml::load_shared` без повторного разбора на главном потоке.
-        let classes = [
-            "MainMenuUI", "RequestDifficultyWnd", "OptionsWnd", "VideoOptionsWnd", "SoundOptionsWnd",
-            "ControlOptionsWnd", "GameOptionsWnd", "BindKeysWnd", "SaveWnd", "CreditsWnd", "ChangeProfileWnd",
-            "NewProfileWnd", "IW_WND_NEW_PROFILE_ALONE", "LoadWnd",
-        ];
-        let window_paths: Vec<std::path::PathBuf> = classes.iter().filter_map(|c| files.get(*c)).filter_map(|f| super::game_path(game, f)).collect();
-        let mut ui = std::thread::scope(|scope| {
-            let chunk = window_paths.len().div_ceil(std::thread::available_parallelism().map_or(1, |n| n.get()).clamp(1, 8)).max(1);
-            let handles: Vec<_> = window_paths.chunks(chunk).map(|part| {
-                scope.spawn(move || {
-                    for path in part {
-                        let _ = crate::formats::xml::load_shared(path);
-                    }
-                })
-            }).collect();
-            let ui = { let (w, h) = crate::ui::layout::space(); Ui::new(game, "mainmenu", w, h) };
-            for h in handles {
-                let _ = h.join();
-            }
-            ui
-        });
+        let mut ui = { let (w, h) = crate::ui::layout::space(); Ui::new(game, "mainmenu", w, h) };
         let root = ui.root;
-        let mut load = |ui: &mut Ui, class: &str| -> Option<usize> {
-            let w = ui.load(game, files.get(class)?, root)?;
+        // Главное окно нужно сразу; остальные окна (сложность, настройки, сохранения, титры, профили) читаются
+        // при первом показе (`ensure_loaded`): их XML и сборка виджетов — заметная доля старта меню.
+        let main = files.get("MainMenuUI").and_then(|file| {
+            let w = ui.load(game, file, root)?;
             ui.detach(w);
             Some(w)
-        };
-        let main = load(&mut ui, "MainMenuUI");
-        let difficulty = load(&mut ui, "RequestDifficultyWnd");
-        let options = load(&mut ui, "OptionsWnd");
-        let pages = TABS.map(|(_, class)| load(&mut ui, class));
-        let bind = load(&mut ui, "BindKeysWnd");
-        let save = load(&mut ui, "SaveWnd");
-        let credits_wnd = load(&mut ui, "CreditsWnd");
-        let profiles_wnd = load(&mut ui, "ChangeProfileWnd");
-        let new_profile_wnd = load(&mut ui, "NewProfileWnd");
-        let new_profile_alone = load(&mut ui, "IW_WND_NEW_PROFILE_ALONE");
-        let load_wnd = load(&mut ui, "LoadWnd");
+        });
         // Меню в игре строится кодом (`CreateGameMenuWnd`): окно с панелью `PaneMenu`.
         let mut gm = blank("GameMenuWnd", Rect::new(0.0, 0.0, game_menu_w(), crate::ui::layout::get().game_menu_sz.1), WS_IS_VISIBLE | 0x4E00, "PaneMenu");
         gm.parent = None;
@@ -674,6 +645,7 @@ impl Menu {
         let saved_bindings = Bindings { list: bindings.list.clone() };
         let mut menu = Menu {
             ui,
+            files,
             root_dir: game.root.clone(),
             main,
             difficulty: None,
@@ -682,8 +654,8 @@ impl Menu {
             cur: Vec::new(),
             min: Vec::new(),
             options: None,
-            save,
-            load: load_wnd,
+            save: None,
+            load: None,
             shown: Vec::new(),
             msgbox: None,
             widgets: HashMap::new(),
@@ -727,132 +699,201 @@ impl Menu {
             audio_devices: Vec::new(),
         };
         menu.level_names = menu.names_of_levels(game);
-        (menu.profiles_wnd, menu.new_profile_wnd) = (profiles_wnd, new_profile_wnd);
-        menu.new_profile_wnds = [new_profile_wnd, new_profile_alone.or(new_profile_wnd)];
-        if let Some(p) = pages[3] {
-            menu.add_day_cycle_row(p);
-            menu.add_fov_row(p);
-            menu.add_deform_row(p);
-            menu.add_gravity_row(p);
-        }
-        if let (Some(sound), Some(game_page)) = (pages[1], pages[3]) {
-            menu.add_gear_sound_row(sound, game_page);
-        }
-        if let (Some(sound), Some(video)) = (pages[1], pages[0]) {
-            menu.add_audio_device_row(sound, video);
-        }
-        if let (Some(video), Some(game_page)) = (pages[0], pages[3]) {
-            menu.add_fullscreen_row(video, game_page);
-            menu.add_fps_rows(video, game_page);
-        }
-        for w in [menu.main, difficulty, options, save, load_wnd, profiles_wnd, new_profile_wnd, new_profile_alone].into_iter().flatten() {
-            menu.register(game, w);
-        }
-        for p in pages.iter().flatten() {
-            menu.register(game, *p);
-        }
-        // `MainMenuUI::GameDataSetup`: версия — заголовок окна; профиль — `OnCurProfileChanged`.
-        if let Some(v) = menu.main.and_then(|m| menu.ui.find(m, "wndVersion")) {
-            menu.ui.wnds[v].caption = crate::RELEASE.into();
+        if let Some(m) = menu.main {
+            menu.register(game, m);
+            // `MainMenuUI::GameDataSetup`: версия — заголовок окна; профиль — `OnCurProfileChanged`.
+            if let Some(v) = menu.ui.find(m, "wndVersion") {
+                menu.ui.wnds[v].caption = crate::RELEASE.into();
+            }
         }
         menu.profile_label();
-        // `RequestDifficultyWnd::GameDataSetup`: список уровней.
-        menu.difficulty = difficulty.and_then(|d| Some((d, menu.ui.find(d, "cbDifficultyLevels")?)));
-        if let Some((d, _)) = menu.difficulty {
-            let label = pages[3].and_then(|p| menu.ui.find(p, "lblGameDifficulty"));
-            menu.build_new_game(game, d, label);
+        menu
+    }
+
+    fn load_named(&mut self, game: &Game, class: &str) -> Option<usize> {
+        let file = self.files.get(class)?.clone();
+        let root = self.ui.root;
+        let w = self.ui.load(game, &file, root)?;
+        self.ui.detach(w);
+        Some(w)
+    }
+
+    /// Догрузить окна по классу при первом показе (`show`).
+    fn ensure_loaded(&mut self, game: &Game, top: Top) {
+        match top {
+            Top::Main | Top::Game => {}
+            Top::Difficulty => self.ensure_difficulty(game),
+            Top::Options => self.ensure_options(game),
+            Top::Save | Top::Load => self.ensure_save_load(game),
+            Top::Credits => self.ensure_credits(game),
+            Top::Profiles | Top::NewProfile => self.ensure_profiles(game),
+        }
+    }
+
+    fn ensure_difficulty(&mut self, game: &Game) {
+        if self.difficulty.is_some() {
+            return;
+        }
+        // Подпись «Сложность» — образец из вкладки «Игра» (`GameOptionsWnd`).
+        self.ensure_options(game);
+        let Some(d) = self.load_named(game, "RequestDifficultyWnd") else { return };
+        self.register(game, d);
+        let label = self.options.as_ref().and_then(|o| o.pages[3]).and_then(|p| self.ui.find(p, "lblGameDifficulty"));
+        let Some(cb) = self.ui.find(d, "cbDifficultyLevels") else { return };
+        self.difficulty = Some((d, cb));
+        self.build_new_game(game, d, label);
+    }
+
+    fn ensure_options(&mut self, game: &Game) {
+        if self.options.is_some() {
+            return;
+        }
+        let Some(o) = self.load_named(game, "OptionsWnd") else { return };
+        let pages = TABS.map(|(_, class)| self.load_named(game, class));
+        let bind = self.load_named(game, "BindKeysWnd");
+        if let Some(p) = pages[3] {
+            self.add_day_cycle_row(p);
+            self.add_fov_row(p);
+            self.add_deform_row(p);
+            self.add_gravity_row(p);
+        }
+        if let (Some(sound), Some(game_page)) = (pages[1], pages[3]) {
+            self.add_gear_sound_row(sound, game_page);
+        }
+        if let (Some(sound), Some(video)) = (pages[1], pages[0]) {
+            self.add_audio_device_row(sound, video);
+        }
+        if let (Some(video), Some(game_page)) = (pages[0], pages[3]) {
+            self.add_fullscreen_row(video, game_page);
+            self.add_fps_rows(video, game_page);
+        }
+        self.register(game, o);
+        for p in pages.iter().flatten() {
+            self.register(game, *p);
         }
         // Настройки: вкладки и раскладка клавиш внутри «Управления» (`ControlOptionsWnd::GameDataSetup`).
-        if let Some(o) = options {
-            let tabs = TABS.map(|(name, _)| menu.ui.find(o, name));
-            let mut list = None;
-            if let (Some(ctrl), Some(b)) = (pages[2], bind) {
-                menu.ui.wnds[b].parent = Some(ctrl);
-                menu.ui.wnds[ctrl].children.insert(0, b);
-                menu.register(game, b);
-                list = menu.ui.find(b, "lstBindings");
-            }
-            menu.options = Some(Options { wnd: o, tabs, pages, cur: None, last: 0, list, rows: Vec::new(), scroll: 0.0, capture: None, bindings_changed: false, video_bar: Default::default(), video_base: HashMap::new() });
-            menu.build_bind_rows();
+        let tabs = TABS.map(|(name, _)| self.ui.find(o, name));
+        let mut list = None;
+        if let (Some(ctrl), Some(b)) = (pages[2], bind) {
+            self.ui.wnds[b].parent = Some(ctrl);
+            self.ui.wnds[ctrl].children.insert(0, b);
+            self.register(game, b);
+            list = self.ui.find(b, "lstBindings");
         }
-        // Титры (`CreditsWnd::GameDataSetup`, `LoadPageInfo`).
-        if let Some(w) = credits_wnd {
-            // `ItemModelWnd::CreateFromPattern`: портрет первым ребёнком. Событий кадра окну не дают
-            // (`SetEventsForWindow` нет) — само не вращается, крутится только мышью.
-            let portrait = menu.ui.find(w, "wndPortrait").map(|p| {
-                let m = menu.ui.from_pattern(p, "ItemModelWnd");
-                menu.ui.move_first(w, m);
-                let mut v = super::model::ModelWnd::item(&menu.ui, m);
-                v.rotate = false;
-                // `m_bAutosized` у оригинала включён, но сдвиг по габаритам считается только при показе окна
-                // (`OnBeforeAddToWndStation`), а титры начинаются с перерыва без модели (`StartShowingPages`), и
-                // `SetModelByName` сдвиг не трогает: модели всегда стоят в `ModelTranslation` образца (#75).
-                v.autosized = false;
-                v
-            });
-            let text = menu.ui.find(w, "wndText");
-            let path = game.config_str("pathToCredits").unwrap_or("data\\if\\dialogs\\credits.xml").to_string();
-            let doc = super::game_path(game, &path).and_then(|p| crate::formats::xml::load_shared(&p).ok());
-            let root = doc.as_ref().map(|d| if d.name.eq_ignore_ascii_case("Credits") { d } else { d.child("Credits").unwrap_or(d) });
-            let num = |e: &crate::formats::xml::Element, k: &str, d: f32| e.attr(k).and_then(|v| v.trim().parse().ok()).unwrap_or(d);
-            let break_time = root.map_or(0.5, |r| num(r, "breakTime", 0.5));
-            let pages = root
-                .and_then(|r| r.child("Pages"))
-                .map(|p| {
-                    p.children_named("Page")
-                        .map(|e| Page {
-                            text: e.attr("text").unwrap_or("").to_string(),
-                            font_size: num(e, "fontSize", 12.0),
-                            show_time: num(e, "showTime", 3.0),
-                            model: e.attr("modelName").unwrap_or("").to_string(),
-                            skin: num(e, "modelSkin", 0.0) as usize,
-                            cfg: num(e, "modelCfg", 0.0) as usize,
-                        })
-                        .collect()
-                })
-                .unwrap_or_default();
-            let sounds = ["breakSoundFile", "showSoundFile", "ambientSoundFile", "musicFile"].map(|k| root.and_then(|r| r.attr(k)).unwrap_or("").trim().to_string());
-            let back = [menu.ui.icon_at("CreditsBg", 0), menu.ui.icon_at("CreditsBg", 1)];
-            let pointer = menu.ui.icon("CreditsPointer");
-            menu.credits = Some(Credits { wnd: w, text, pages, break_time, cur: None, in_break: false, start: 0.0, back, pointer, portrait, rand: crate::combat::Rand::new(1), sounds, switch: None, ambient: None });
+        self.options = Some(Options { wnd: o, tabs, pages, cur: None, last: 0, list, rows: Vec::new(), scroll: 0.0, capture: None, bindings_changed: false, video_bar: Default::default(), video_base: HashMap::new() });
+        self.build_bind_rows();
+    }
+
+    fn ensure_credits(&mut self, game: &Game) {
+        if self.credits.is_some() {
+            return;
+        }
+        let Some(w) = self.load_named(game, "CreditsWnd") else { return };
+        self.register(game, w);
+
+        // `ItemModelWnd::CreateFromPattern`: портрет первым ребёнком. Событий кадра окну не дают
+        // (`SetEventsForWindow` нет) — само не вращается, крутится только мышью.
+        let portrait = self.ui.find(w, "wndPortrait").map(|p| {
+            let m = self.ui.from_pattern(p, "ItemModelWnd");
+            self.ui.move_first(w, m);
+            let mut v = super::model::ModelWnd::item(&self.ui, m);
+            v.rotate = false;
+            // `m_bAutosized` у оригинала включён, но сдвиг по габаритам считается только при показе окна
+            // (`OnBeforeAddToWndStation`), а титры начинаются с перерыва без модели (`StartShowingPages`), и
+            // `SetModelByName` сдвиг не трогает: модели всегда стоят в `ModelTranslation` образца (#75).
+            v.autosized = false;
+            v
+        });
+        let text = self.ui.find(w, "wndText");
+        let path = game.config_str("pathToCredits").unwrap_or("data\\if\\dialogs\\credits.xml").to_string();
+        let doc = super::game_path(game, &path).and_then(|p| crate::formats::xml::load_shared(&p).ok());
+        let root = doc.as_ref().map(|d| if d.name.eq_ignore_ascii_case("Credits") { d } else { d.child("Credits").unwrap_or(d) });
+        let num = |e: &crate::formats::xml::Element, k: &str, d: f32| e.attr(k).and_then(|v| v.trim().parse().ok()).unwrap_or(d);
+        let break_time = root.map_or(0.5, |r| num(r, "breakTime", 0.5));
+        let pages = root
+            .and_then(|r| r.child("Pages"))
+            .map(|p| {
+                p.children_named("Page")
+                    .map(|e| Page {
+                        text: e.attr("text").unwrap_or("").to_string(),
+                        font_size: num(e, "fontSize", 12.0),
+                        show_time: num(e, "showTime", 3.0),
+                        model: e.attr("modelName").unwrap_or("").to_string(),
+                        skin: num(e, "modelSkin", 0.0) as usize,
+                        cfg: num(e, "modelCfg", 0.0) as usize,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let sounds = ["breakSoundFile", "showSoundFile", "ambientSoundFile", "musicFile"].map(|k| root.and_then(|r| r.attr(k)).unwrap_or("").trim().to_string());
+        let back = [self.ui.icon_at("CreditsBg", 0), self.ui.icon_at("CreditsBg", 1)];
+        let pointer = self.ui.icon("CreditsPointer");
+        self.credits = Some(Credits { wnd: w, text, pages, break_time, cur: None, in_break: false, start: 0.0, back, pointer, portrait, rand: crate::combat::Rand::new(1), sounds, switch: None, ambient: None });
+        
+    }
+
+    fn ensure_save_load(&mut self, game: &Game) {
+        if self.save.is_some() || self.load.is_some() {
+            return;
+        }
+        let save_wnd = self.load_named(game, "SaveWnd");
+        let load_wnd = self.load_named(game, "LoadWnd");
+        self.save = save_wnd;
+        self.load = load_wnd;
+        for w in [save_wnd, load_wnd].into_iter().flatten() {
+            self.register(game, w);
         }
         // Заготовки строк списка сохранений — не окна (`SaveButton::LoadPattern` их вынимает).
-        for (w, save) in [(menu.save, true), (menu.load, false)] {
+        for (w, save) in [(self.save, true), (self.load, false)] {
             let Some(w) = w else { continue };
-            let find = |n: &str| menu.ui.find(w, n);
+            let find = |n: &str| self.ui.find(w, n);
             if let (Some(list), Some(b), Some(nm), Some(tm)) = (find("wndSaveList"), find("SaveButton"), find("wndSaveName"), find("wndTime")) {
-                let lb = menu.ui.wnds[list].bounds;
-                let bb = menu.ui.wnds[b].bounds;
-                let mut name = menu.ui.wnds[nm].clone();
-                let mut time = menu.ui.wnds[tm].clone();
+                let lb = self.ui.wnds[list].bounds;
+                let bb = self.ui.wnds[b].bounds;
+                let mut name = self.ui.wnds[nm].clone();
+                let mut time = self.ui.wnds[tm].clone();
                 for p in [&mut name, &mut time] {
                     p.bounds.x -= bb.x;
                     p.bounds.y -= bb.y;
                     p.children.clear();
                     p.parent = None;
                 }
-                let bw = &menu.ui.wnds[b];
+                let bw = &self.ui.wnds[b];
                 let disabled = bw.attr("textColorDisabled").and_then(|c| u32::from_str_radix(c.trim(), 16).ok()).unwrap_or(0xFF8F_8F8F);
                 let sl = SaveList { wnd: list, btn: Rect::new(bb.x - lb.x, bb.y - lb.y, bb.w, bb.h), name, time, colors: (bw.text_color, disabled), rows: Vec::new(), sel: None, scroll: 0.0, last: (-1.0, None) };
-                if save { menu.save_list = Some(sl) } else { menu.load_list = Some(sl) }
+                if save { self.save_list = Some(sl) } else { self.load_list = Some(sl) }
             }
         }
-        menu.shots = [menu.save, menu.load].map(|w| w.and_then(|w| menu.ui.find(w, "wndScreenshot")));
-        for w in [menu.save, menu.load].into_iter().flatten() {
+        self.shots = [self.save, self.load].map(|w| w.and_then(|w| self.ui.find(w, "wndScreenshot")));
+        for w in [self.save, self.load].into_iter().flatten() {
             // Окно снимка — вынуто, пока снимка нет.
             for name in ["SaveButton", "wndTime", "wndSaveName", "wndScreenshot"] {
-                if let Some(c) = menu.ui.find(w, name) {
-                    menu.ui.detach(c);
+                if let Some(c) = self.ui.find(w, name) {
+                    self.ui.detach(c);
                 }
             }
         }
         // Сохранений нет: «Загрузить» и «Удалить» выключены (`OnSaveSelectionChange` без выбора).
-        for (w, name) in [(menu.load, "btnLoad"), (menu.save, "btnDelete")] {
-            if let Some(b) = w.and_then(|w| menu.ui.find(w, name)) {
-                menu.ui.wnds[b].style |= WS_DISABLE;
+        for (w, name) in [(self.load, "btnLoad"), (self.save, "btnDelete")] {
+            if let Some(b) = w.and_then(|w| self.ui.find(w, name)) {
+                self.ui.wnds[b].style |= WS_DISABLE;
             }
         }
-        menu
+    }
+
+    fn ensure_profiles(&mut self, game: &Game) {
+        if self.profiles_wnd.is_some() {
+            return;
+        }
+        let profiles_wnd = self.load_named(game, "ChangeProfileWnd");
+        let new_profile_wnd = self.load_named(game, "NewProfileWnd");
+        let new_profile_alone = self.load_named(game, "IW_WND_NEW_PROFILE_ALONE");
+        self.profiles_wnd = profiles_wnd;
+        self.new_profile_wnd = new_profile_wnd;
+        self.new_profile_wnds = [new_profile_wnd, new_profile_alone.or(new_profile_wnd)];
+        for w in [profiles_wnd, new_profile_wnd, new_profile_alone].into_iter().flatten() {
+            self.register(game, w);
+        }
     }
 
     /// Окна своих классов в дереве `w`: кнопки, флажки, ползунки, списки — их подписи и рамки
@@ -896,6 +937,7 @@ impl Menu {
     }
 
     fn show(&mut self, game: &Game, top: Top) {
+        self.ensure_loaded(game, top);
         let Some(w) = self.wnd_of(top) else { return };
         let root = self.ui.root;
         self.ui.detach(w);
@@ -958,6 +1000,7 @@ impl Menu {
     /// Окно нового профиля: поверх окна профилей — `IW_WND_NEW_PROFILE`, иначе — `IW_WND_NEW_PROFILE_ALONE`
     /// (`ProfileManager::Init`, `DeleteProfile`: `IW_WND_NEW_PROFILE_ALONE - changeProfileVisible`).
     fn show_new_profile(&mut self, game: &Game) {
+        self.ensure_profiles(game);
         let over_profiles = self.shown.contains(&Top::Profiles);
         self.new_profile_wnd = self.new_profile_wnds[usize::from(!over_profiles)];
         self.show(game, Top::NewProfile);

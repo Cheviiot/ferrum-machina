@@ -24,6 +24,7 @@ use std::collections::HashSet;
 use glam::{Mat3, Mat4, Quat, Vec2, Vec3};
 use std::collections::HashMap;
 use std::f32::consts::{PI, TAU};
+use std::path::PathBuf;
 
 mod nodes;
 mod refit;
@@ -2935,6 +2936,180 @@ pub struct Drive {
 
 /// Вопрос новой игры об интерактивной помощи (`tr_Tutotial_Start` на `r1m1`).
 const TUTORIAL_QUESTION: i32 = 90000;
+
+/// Итог ранней сборки мира и скриптов стартовой карты (`prebuild_start`): её делает главный поток,
+/// пока в соседнем собирается `Renderer::new` (ему нужны карта и видеокарта, а Lua и реестр мира — нет).
+pub struct PrebuiltStart {
+    map_dir: PathBuf,
+    new_game: bool,
+    script: anyhow::Result<Script>,
+    relations: game::SharedRelations,
+    rope_links: HashMap<String, Vec<i32>>,
+    zones: Vec<zones::Zone>,
+    zone_seq: u32,
+    wanderers: Vec<wanderers::Manager>,
+    wander_teams: HashMap<i32, wanderers::Team>,
+    catalog: Option<generator::Catalog>,
+    turret_ids: Vec<Option<i32>>,
+    turret_of: HashMap<i32, usize>,
+    turret_health: Vec<Option<f32>>,
+    entities: Vec<Option<i32>>,
+    ext_paths: HashMap<i32, ExtPath>,
+    path_index: i32,
+    settlements: Vec<(i32, f32)>,
+}
+
+/// Собрать мир и скрипты стартовой карты без `Drive` (погода, скины, города и бой — после `Drive::new`).
+/// Повторяет подготовку `start_scripts_inner` до `Script::new` для случая новой загрузки без переезда.
+pub(crate) fn prebuild_start(game: &Game, level: &Level, world: world::World) -> PrebuiltStart {
+    let map_dir = game.root.join("data/maps").join(&level.name);
+    let mut w = world;
+    let new_game = !w.from_save && level.name.eq_ignore_ascii_case(&game.first_level());
+    if !w.from_save {
+        w.record_original_stock();
+    }
+    let dummies: Vec<i32> = w.entities.iter().filter(|e| e.alive && matches!(e.class.as_str(), "DummyObject" | "SgNodeObj") && e.model.is_some()).map(|e| e.id).collect();
+    w.created.extend(dummies);
+    let lamps: Vec<i32> = w.entities.iter().filter(|e| e.alive && e.class == "LightObj").map(|e| e.id).collect();
+    w.created.extend(lamps);
+    let walkers: Vec<i32> = w.walkers.keys().copied().filter(|&id| w.get(id).is_some_and(|e| e.alive)).collect();
+    w.created.extend(walkers);
+    let ragdolls: Vec<i32> = w.entities.iter().filter(|e| e.alive && matches!(e.class.as_str(), "JointedObj" | "CompositeObj")).map(|e| e.id).collect();
+    w.created.extend(ragdolls);
+    let rope_links = std::mem::take(&mut w.rope_links);
+    let trailers: Vec<i32> = w.trailers.iter().filter(|&(&v, &t)| w.get(t).is_some_and(|e| e.alive) && w.get(v).is_some_and(|e| e.holder.is_none())).map(|(_, &t)| t).collect();
+    w.created.extend(trailers);
+    let bosses: Vec<i32> = w.entities.iter().filter(|e| e.alive && matches!(e.class.as_str(), "Boss02" | "Boss03" | "Boss04" | "Boss04Station" | "Boss04Drone" | "BossMetalArm")).map(|e| e.id).collect();
+    w.created.extend(bosses);
+    let loads: Vec<i32> = w.entities.iter().filter(|e| e.alive && e.class == "BossMetalArmLoad").map(|e| e.id).collect();
+    w.created.extend(loads);
+    w.pass_cell = level.keys.get("PASSMAPCELLSIZE").and_then(|v| v.trim().parse().ok()).unwrap_or(16.0);
+    w.skins_to_load = level.skins_to_load.clone();
+    // Отношения у новой загрузки — один общий `Rc` у реестра мира и `Drive` (как `w.relations = self.relations.clone()`):
+    // правки скриптов/боя видны обоим.
+    let relations: game::SharedRelations = std::rc::Rc::new(std::cell::RefCell::new(game.relations().clone()));
+    w.relations = relations.clone();
+
+    let zones = zones::load(game, &map_dir);
+    let mut zone_seq = 0u32;
+    for z in &zones {
+        let Some(zone) = w.find(&z.name) else { continue };
+        let teams = w.entities[zone as usize].children.iter().copied().filter(|&c| w.get(c).is_some_and(|e| e.alive && crate::script::is_team(&e.class)));
+        for t in teams {
+            let n = w.entities[t as usize].name.rsplit("_Team").next().and_then(|n| n.parse::<u32>().ok()).unwrap_or(0);
+            zone_seq = zone_seq.max(n);
+        }
+    }
+    // Странники: у точки без своей локации менеджер заводит `genericLocation` радиусом 30 м.
+    let wanderers = wanderers::load(game, &map_dir);
+    for m in &wanderers {
+        let mut n = 0;
+        for p in m.points.iter().filter(|p| p.location.is_none()) {
+            n += 1;
+            if w.find(&format!("{}_Location_{n}", m.name)).is_some() {
+                continue;
+            }
+            let (class, kind) = w.class_of("genericLocation");
+            let mut e = world::Entity::new(format!("{}_Location_{n}", m.name), "genericLocation".into(), class, kind, -1, None);
+            // Локация: класс `Location` — тип `Other` достаточно, `kind` из `class_of` сохраняет поведение.
+            e.pos = Vec3::new(p.pos.x, level.terrain.height(p.pos.x, p.pos.y), p.pos.y);
+            e.radius = wanderers::WAYPOINT_RADIUS;
+            w.add(e);
+        }
+    }
+    let mut wander_teams = HashMap::new();
+    for (mi, m) in wanderers.iter().enumerate() {
+        for team in m.saved_teams() {
+            let Some(e) = w.get(team).filter(|e| e.alive) else { continue };
+            let kind = if e.class == "CaravanTeam" { wanderers::Kind::Caravan } else { wanderers::Kind::Vagabond };
+            let node = w.saved_teams.get(&team);
+            let attr = |k: &str| node.and_then(|n| n.attr(k).or_else(|| n.child("Runtime").and_then(|r| r.attr(k))));
+            let int = |k: &str| attr(k).and_then(|v| v.trim().parse::<i32>().ok()).filter(|&v| v >= 0);
+            let remove_when_empty = kind == wanderers::Kind::Vagabond && attr("RemoveWhenChildrenDead").or_else(|| game.prototype_attr(&e.prototype, "RemoveWhenChildrenDead")).is_none_or(|v| !matches!(v.trim().to_ascii_lowercase().as_str(), "false" | "0"));
+            let guards = attr("GuardVehicles").unwrap_or("").split_whitespace().filter_map(|v| v.parse().ok()).collect();
+            let waiting = attr("WaitingForPlayerToMoveout").is_some_and(|v| v.trim() == "1");
+            wander_teams.insert(team, wanderers::Team { kind, manager: mi, remove_when_empty, waiting, guard_team: int("GuardTeamId"), guards, attacker: int("CurAttackerId") });
+        }
+    }
+    if !wanderers.is_empty() {
+        println!("менеджеров странников: {} (караванов {}, бродяг {})", wanderers.len(), wanderers.iter().map(|m| m.caravans.len()).sum::<usize>(), wanderers.iter().map(|m| m.vagabonds.len()).sum::<usize>());
+    }
+    let catalog = if !zones.is_empty() {
+        println!("зон заражения: {}", zones.len());
+        Some(generator::Catalog::load(game))
+    } else {
+        None
+    };
+    // Турели и прочие составные объекты сцены — объекты реестра (на стартовой загрузке убранных баррикад нет).
+    let gone_barricades: Vec<String> = Vec::new();
+    let turret_ids: Vec<Option<i32>> = level
+        .targets
+        .iter()
+        .map(|t| {
+            let lower = t.name.to_ascii_lowercase();
+            if gone_barricades.iter().any(|g| lower == g.to_ascii_lowercase() || lower.starts_with(&format!("{}_child", g.to_ascii_lowercase()))) {
+                return None;
+            }
+            let named = !t.name.is_empty() && !t.name.starts_with("_Child");
+            let id = w.find_present(&t.name).filter(|_| named).or_else(|| {
+                let (class, kind) = w.class_of(&t.prototype);
+                let parent = t.name.rsplit_once("_Child").and_then(|(p, _)| w.find(p));
+                let mut e = world::Entity::new(t.name.clone(), t.prototype.clone(), class, kind, t.belong, parent);
+                (e.pos, e.rot, e.radius) = (t.pos, t.rot, t.intersection);
+                Some(w.add(e))
+            })?;
+            if let Some(e) = w.get_mut(id) {
+                (e.pos, e.rot, e.radius, e.belong) = (t.pos, t.rot, t.intersection, t.belong);
+                if e.health.is_none() {
+                    e.health = Some((t.max_health, t.max_health));
+                }
+            }
+            Some(id)
+        })
+        .collect();
+    let turret_of: HashMap<i32, usize> = turret_ids.iter().enumerate().filter_map(|(t, id)| Some(((*id)?, t))).collect();
+    let turret_health: Vec<Option<f32>> = turret_ids.iter().map(|id| id.and_then(|id| w.get(id)).and_then(|e| e.health).map(|h| h.0)).collect();
+    for p in level.placements.iter().filter(|p| p.breakable.is_some() && p.object.contains("_Child") && !p.object.starts_with("_Child")) {
+        if w.find(&p.object).is_some() {
+            continue;
+        }
+        let (class, kind) = w.class_of(&p.prototype);
+        let parent = p.object.rsplit_once("_Child").and_then(|(n, _)| w.find(n));
+        let mut e = world::Entity::new(p.object.clone(), p.prototype.clone(), class, kind, p.belong, parent);
+        (e.pos, e.rot) = (p.pos, p.rot);
+        w.add(e);
+    }
+    let mut entities = vec![w.player_vehicle()];
+    entities.extend(level.vehicles.iter().map(|v| v.id.filter(|&id| w.get(id).is_some_and(|e| e.alive && matches!(e.kind, world::Kind::Vehicle(_)))).or_else(|| w.find(&v.name).filter(|_| !v.name.is_empty()))));
+    for (n, id) in entities.iter().enumerate() {
+        if let Some(e) = id.and_then(|id| w.get_mut(id)) {
+            e.kind = Kind::Vehicle(Some(n));
+        }
+    }
+    for (n, v) in level.vehicles.iter().enumerate() {
+        if let Some(Some(id)) = entities.get(n + 1).copied().filter(|_| v.wreck.is_none()) {
+            if w.parts_tuned(id) {
+                w.parts_changed.insert(id);
+            }
+        }
+    }
+    let mut ext_paths = HashMap::new();
+    let mut path_index = 0i32;
+    for (n, v) in level.vehicles.iter().enumerate() {
+        let (Some((points, next, index)), Some(Some(id))) = (v.path.as_ref(), entities.get(n + 1)) else { continue };
+        let pts = points.iter().map(|p| Vec3::new(p.x, level.terrain.height(p.x, p.y), p.y)).collect();
+        path_index = path_index.max(*index);
+        ext_paths.insert(*id, ExtPath { points: pts, next: (*next).min(points.len().saturating_sub(1)), index: *index, cinematic: None });
+    }
+    let settlements = w
+        .entities
+        .iter()
+        .filter(|e| matches!(e.class.as_str(), "Town" | "Lair"))
+        .filter_map(|e| Some((e.id, game.prototype_f32(&e.prototype, "IntersectionRadius").filter(|&r| r > 0.01)?)))
+        .collect();
+    let script = Script::new(&game.root, w, &map_dir);
+    PrebuiltStart { map_dir, new_game, script, relations, rope_links, zones, zone_seq, wanderers, wander_teams, catalog, turret_ids, turret_of, turret_health, entities, ext_paths, path_index, settlements }
+}
 
 /// Переезд в новый бой (`PassageData` и всё, что сервер при связанной карте не перечитывает): скрипты
 /// (Lua, квесты, журнал, отношения, посещённые карты), объекты игрока, куда и с каким курсом его
@@ -6107,7 +6282,6 @@ impl Drive {
             }
             None => w.relations = self.relations.clone(),
         }
-        let mut gone_barricades: Vec<String> = Vec::new();
         self.zones = zones::load(game, &map_dir);
         // Банда зоны из сейва — её ребёнок-команда (`InfectionZone::AddChild`); номер для имени следующей — дальше.
         for z in &mut self.zones {
@@ -6160,6 +6334,7 @@ impl Drive {
         }
         // Турели и прочие составные объекты сцены — объекты реестра: записанные в сцену уже там,
         // дети заготовок заводятся, как в `ObjPrefab::CreateChildren`.
+        let gone_barricades: Vec<String> = Vec::new();
         self.turret_ids = level
             .targets
             .iter()
@@ -6259,7 +6434,6 @@ impl Drive {
             let saved = w.chest_life.remove(&id);
             self.add_chest(game, level, id, &proto, pos, saved);
         }
-        let started = std::time::Instant::now();
         let passage = carry.as_ref().map(|c| c.passage.clone());
         let made = match carry {
             Some(c) => {
@@ -6271,6 +6445,64 @@ impl Drive {
             }
             None => Script::new(&game.root, w, &map_dir),
         };
+        self.finish_scripts(game, level, &map_dir, new_game, again, passage, made);
+    }
+
+    /// Скрипты и реестр стартовой карты, собранные заранее (`prebuild_start`): остаётся применить поля
+    /// `Drive`, погоду, скины, города и бой — после `Drive::new`.
+    pub(crate) fn start_scripts_prebuilt(&mut self, game: &Game, level: &Level, pre: PrebuiltStart) {
+        let map_dir = pre.map_dir;
+        self.relations = pre.relations;
+        self.rope_links = pre.rope_links;
+        self.zones = pre.zones;
+        self.zone_seq = self.zone_seq.max(pre.zone_seq);
+        self.wanderers = pre.wanderers;
+        self.wander_teams = pre.wander_teams;
+        if let Some(c) = pre.catalog {
+            self.catalog = Some(c);
+        }
+        self.turret_ids = pre.turret_ids;
+        self.turret_of = pre.turret_of;
+        for (t, h) in pre.turret_health.into_iter().enumerate() {
+            if let Some(h) = h {
+                if let Some(slot) = self.target_health.get_mut(t) {
+                    *slot = h;
+                    if h <= 0.0 {
+                        self.kills.push(Kill::Turret { target: t, wreck: true });
+                    }
+                }
+            }
+        }
+        self.entities = pre.entities;
+        self.ext_paths = pre.ext_paths;
+        self.path_index = self.path_index.max(pre.path_index);
+        self.settlements = pre.settlements;
+        let made = pre.script;
+        if let Ok(script) = &made {
+            // Следы машин из сейва: последняя запись — «сейчас», прочие — на свой возраст раньше.
+            let recollections = std::mem::take(&mut script.shared.borrow_mut().world.saved_recollections);
+            for (vehicle, items) in recollections {
+                let Some(latest) = items.iter().map(|i| i.0).reduce(f64::max) else { continue };
+                let clock = self.clock;
+                if let Some(u) = self.who_of(vehicle).and_then(|who| self.unit_mut(who)) {
+                    u.recollection.set_items(items.into_iter().map(|(t, p)| (clock - (latest - t), p)).collect());
+                }
+            }
+            // Ящики сцены (тайники, грузы): тела на земле, содержимое — уже на их складах.
+            let scene_chests: Vec<(i32, String, Vec3)> = script.shared.borrow().world.entities.iter().filter(|e| e.kind == Kind::Chest && e.alive && e.holder.is_none()).map(|e| (e.id, e.prototype.clone(), e.pos)).collect();
+            for (id, proto, pos) in scene_chests {
+                let saved = script.shared.borrow_mut().world.chest_life.remove(&id);
+                self.add_chest(game, level, id, &proto, pos, saved);
+            }
+        }
+        self.finish_scripts(game, level, &map_dir, pre.new_game, false, None, made);
+    }
+
+    /// Общая часть запуска скриптов после `Script::new` (или переезда): погода, скины машин, города и бой.
+    fn finish_scripts(&mut self, game: &Game, level: &Level, map_dir: &std::path::Path, new_game: bool, again: bool, passage: Option<crate::script::Passage>, made: anyhow::Result<Script>) {
+        let started = std::time::Instant::now();
+        let map_dir = map_dir.to_path_buf();
+        let mut gone_barricades: Vec<String> = Vec::new();
         match made {
             Ok(script) => {
                 let sh = script.shared.borrow();
@@ -8250,7 +8482,33 @@ impl Drive {
     fn spawn_scripted(&mut self, game: &Game, level: &mut Level, renderer: &mut Renderer) {
         let Some(shared) = self.script.as_ref().map(|s| s.shared.clone()) else { return };
         let mut waiting = Vec::new();
-        for id in std::mem::take(&mut self.spawn) {
+        let spawn_ids = std::mem::take(&mut self.spawn);
+        // Модели пустышек/пешеходов (люди, узлы с моделью) готовим параллельно до цикла: `add_dynamic_look`
+        // дальше только берёт готовую запись из кэша (на Android 5 моделей людей — ~0,05 с в один поток).
+        let dummy_looks: Vec<(String, usize, usize)> = {
+            let sh = shared.borrow();
+            spawn_ids
+                .iter()
+                .filter_map(|&id| {
+                    let e = sh.world.get(id).filter(|e| e.alive)?;
+                    if e.pos == Vec3::ZERO || e.kind == Kind::Vehicle(None) || e.kind == Kind::Chest || sh.world.player_vehicle() == Some(id) {
+                        return None;
+                    }
+                    let proto = e.prototype.as_str();
+                    let class = game.prototype_attr(proto, "Class");
+                    if matches!(class, Some("BlastWave" | "StaticAutoGun" | "BossMetalArm" | "BossMetalArmLoad" | "Boss04" | "Boss04Station" | "Boss04Drone" | "CompositeObj" | "JointedObj" | "Boss02" | "Boss03" | "LightObj")) {
+                        return None;
+                    }
+                    let model = e.model.clone().or_else(|| game.prototype_model(proto).map(str::to_ascii_lowercase))?;
+                    game.model_file(&model)?;
+                    Some((model, e.skin.max(0) as usize, 0))
+                })
+                .collect()
+        };
+        if !dummy_looks.is_empty() {
+            renderer.prefetch_looks(game, &dummy_looks);
+        }
+        for id in spawn_ids {
             let (proto, pos, rot, belong, kind) = {
                 let sh = shared.borrow();
                 // Убранное до того, как встало в мир, не ставится.
@@ -8375,7 +8633,7 @@ impl Drive {
                     let colliders = self.physics.add_switchable_solid(game, &model, Mat4::from_scale_rotation_translation(Vec3::splat(scale), rot, pos));
                     self.placed_solids.insert(id, colliders);
                     self.placed_at.insert(id, (pos, rot));
-                } else if let Some((min, max)) = game.model_file(&model).and_then(|f| crate::formats::gam::Model::load(&f).ok()).and_then(|m| m.visible_bounds()) {
+                } else if let Some((min, max)) = game.model_file(&model).and_then(|f| crate::formats::gam::Model::shared(&f).ok()).and_then(|m| m.visible_bounds()) {
                     let (body, collider) = self.physics.spawn_ghost(Mat4::from_rotation_translation(rot, pos), Vec3::from(min) * scale, Vec3::from(max) * scale);
                     self.walker_bodies.insert(id, body);
                     self.walker_colliders.insert(collider, id);

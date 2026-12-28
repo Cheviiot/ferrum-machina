@@ -256,21 +256,39 @@ impl Catalog {
         let resources = Resources::load(&game.root);
         let mut names: Vec<&str> = game.prototype_names().collect();
         names.sort_unstable();
+        // Свойства всех прототипов считаем один раз: `infos` зовётся на каждый тип ресурса (оружия, товары),
+        // и повторный обход тысячи прототипов с наследованием атрибутов занимал основную долю запуска.
+        struct ProtoInfo<'a> {
+            name: &'a str,
+            resource: Option<&'a str>,
+            price: f32,
+            auto: bool,
+        }
+        let protos: Vec<ProtoInfo> = names
+            .iter()
+            .map(|&n| ProtoInfo {
+                name: n,
+                resource: game.prototype_attr(n, "ResourceType"),
+                price: price(game, n),
+                auto: game.prototype_attr(n, "CanBeUsedInAutogenerating").is_none_or(|v| !v.trim().eq_ignore_ascii_case("false") && v.trim() != "0"),
+            })
+            .collect();
         // Прототипы по типу ресурса с потомками (`GetPrototypeIdsByResourceId`), дешёвые первыми.
         let infos = |resource: &str| -> Vec<PartInfo> {
-            let mut v: Vec<PartInfo> = names
+            let mut v: Vec<PartInfo> = protos
                 .iter()
-                .filter(|n| game.prototype_attr(n, "ResourceType").is_some_and(|r| resources.kind_of(r.trim(), resource)))
-                .map(|n| PartInfo { proto: n.to_string(), price: price(game, n), auto: game.prototype_attr(n, "CanBeUsedInAutogenerating").is_none_or(|v| !v.trim().eq_ignore_ascii_case("false") && v.trim() != "0") })
+                .filter(|p| p.resource.is_some_and(|r| resources.kind_of(r.trim(), resource)))
+                .map(|p| PartInfo { proto: p.name.to_string(), price: p.price, auto: p.auto })
                 .collect();
             v.sort_by(|a, b| a.price.total_cmp(&b.price));
             v
         };
         let mut groups = HashMap::new();
-        for n in &names {
+        for info in &protos {
+            let n = info.name;
             let Some(p) = game.prototype(n) else { continue };
             let abstract_ = p.attr("Abstract").is_some_and(|v| v.trim().eq_ignore_ascii_case("true"));
-            if !abstract_ || !game.prototype_attr(n, "ResourceType").is_some_and(|r| resources.kind_of(r.trim(), "VEHICLE")) {
+            if !abstract_ || !info.resource.is_some_and(|r| resources.kind_of(r.trim(), "VEHICLE")) {
                 continue;
             }
             let s = slots(game, n);
@@ -286,9 +304,9 @@ impl Catalog {
         let mut leaves: Vec<&String> = resources.parent.keys().filter(|r| resources.kind_of(r, "GOODS") && !resources.parent.values().any(|p| p.as_ref() == Some(*r))).collect();
         leaves.sort();
         for leaf in leaves {
-            let exact: Vec<&&str> = names.iter().filter(|n| game.prototype_attr(n, "ResourceType").is_some_and(|r| r.trim().eq_ignore_ascii_case(leaf))).collect();
+            let exact: Vec<&ProtoInfo> = protos.iter().filter(|p| p.resource.is_some_and(|r| r.trim().eq_ignore_ascii_case(leaf))).collect();
             if let [only] = exact[..] {
-                wares.push(PartInfo { proto: only.to_string(), price: price(game, only), auto: true });
+                wares.push(PartInfo { proto: only.name.to_string(), price: only.price, auto: true });
             }
         }
         wares.sort_by(|a, b| a.price.total_cmp(&b.price));

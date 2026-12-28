@@ -155,7 +155,6 @@ impl Game {
                 // (`PrototypeManager::_LoadFromFolder`): лишние xml в папке (остатки снятого мода — `masteryguns.xml`
                 // Upgrade 2.0 без своих моделей) оригинал не видит. Иначе генератор банд брал такие орудия, а машина
                 // собиралась без них. Без `gameobjects.xml` — все xml папки.
-                let mut prototypes = HashMap::new();
                 let mut files = Vec::new();
                 gameobject_files(&objects_path, &mut files);
                 if files.is_empty() {
@@ -163,10 +162,41 @@ impl Game {
                         files = dir.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("xml"))).collect();
                     }
                 }
-                for path in &files {
-                    match xml::load(path) {
-                        Ok(doc) => collect_prototypes(&doc, &mut prototypes),
-                        Err(e) => eprintln!("{}: {e:#}", path.display()),
+                let mut prototypes = HashMap::new();
+                if files.len() <= 1 {
+                    for path in &files {
+                        match xml::load(path) {
+                            Ok(doc) => collect_prototypes(&doc, &mut prototypes),
+                            Err(e) => eprintln!("{}: {e:#}", path.display()),
+                        }
+                    }
+                } else {
+                    // Файлы прототипов независимы (на Android их десятки, и чтение/разбор по одному занимал ~0,1 с):
+                    // разбираем параллельно, слияние — в порядке обхода файлов (повтор имени — первая запись).
+                    let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).clamp(1, 8).min(files.len());
+                    let chunk = files.len().div_ceil(threads);
+                    let maps: Vec<HashMap<String, xml::Element>> = std::thread::scope(|scope| {
+                        let handles: Vec<_> = files
+                            .chunks(chunk)
+                            .map(|part| {
+                                scope.spawn(move || {
+                                    let mut map = HashMap::new();
+                                    for path in part {
+                                        match xml::load(path) {
+                                            Ok(doc) => collect_prototypes(&doc, &mut map),
+                                            Err(e) => eprintln!("{}: {e:#}", path.display()),
+                                        }
+                                    }
+                                    map
+                                })
+                            })
+                            .collect();
+                        handles.into_iter().map(|h| h.join().unwrap_or_else(|_| std::panic::resume_unwind(Box::new("поток прототипов")))).collect()
+                    });
+                    for map in maps {
+                        for (k, v) in map {
+                            prototypes.entry(k).or_insert(v);
+                        }
                     }
                 }
                 let mut order = Vec::new();
@@ -182,10 +212,11 @@ impl Game {
                 }
             }
             let relations = Relations::load(&root.join("data/gamedata/relationship.xml"));
-            let difficulty = Difficulty::load(&root.join("data/gamedata/globalproperties.xml"));
-            let death = DeathProps::load(&root.join("data/gamedata/globalproperties.xml"));
-            let article_period = xml::load_shared(&root.join("data/gamedata/globalproperties.xml"))
-                .ok()
+            let gp = xml::load_shared(&root.join("data/gamedata/globalproperties.xml")).ok();
+            let difficulty = Difficulty::from_doc(gp.as_deref());
+            let death = DeathProps::from_doc(gp.as_deref());
+            let article_period = gp
+                .as_deref()
                 .and_then(|d| d.child("Articles").and_then(|a| a.attr("DefaultRegenerationTime")).and_then(|v| v.trim().parse().ok()))
                 .unwrap_or(100.0);
             let config = read_config(&root);
@@ -219,6 +250,11 @@ impl Game {
     /// Все модели `animmodels.xml`: id и файл.
     pub fn model_files(&self) -> Vec<(String, PathBuf)> {
         self.models.iter().map(|(k, f)| (k.clone(), self.resolve(f))).collect()
+    }
+
+    /// Записи `animmodels.xml` без проверки путей на диске (id в нижнем регистре → путь из данных).
+    pub fn model_files_raw(&self) -> &HashMap<String, String> {
+        &self.models
     }
 
     /// Скин и конфигурация, которые модели задаёт действие (-1 — не задаёт); последняя запись действия побеждает.
@@ -303,7 +339,20 @@ impl Game {
 
     /// Атрибут прототипа с наследованием: свой, иначе ближайшего предка.
     pub fn prototype_attr(&self, name: &str, attr: &str) -> Option<&str> {
-        self.prototype_chain(name).into_iter().find_map(|p| p.attr(attr))
+        // Без промежуточного `Vec` цепочки: зовётся десятки тысяч раз при сборке таблиц запуска.
+        let mut current = self.prototype(name);
+        let mut depth = 0;
+        while let Some(proto) = current {
+            if depth >= 16 {
+                break;
+            }
+            if let Some(v) = proto.attr(attr) {
+                return Some(v);
+            }
+            current = proto.attr("ParentPrototype").and_then(|p| self.prototype(p));
+            depth += 1;
+        }
+        None
     }
 
     pub fn prototype_f32(&self, name: &str, attr: &str) -> Option<f32> {
@@ -551,7 +600,7 @@ pub struct DeathProps {
 }
 
 impl DeathProps {
-    fn load(path: &Path) -> Self {
+    fn from_doc(doc: Option<&xml::Element>) -> Self {
         let mut d = DeathProps {
             throw_coeff: 3.0,
             flow_part_velocity: 6.0,
@@ -583,8 +632,8 @@ impl DeathProps {
             }
             el.children.iter().find_map(|c| find(c, name))
         }
-        if let Ok(doc) = xml::load(path) {
-            if let Some(el) = find(&doc, "DeathProperties") {
+        {
+            if let Some(el) = doc.and_then(|doc| find(doc, "DeathProperties")) {
                 d.throw_coeff = el.attr_f32("ThrowCoeff").unwrap_or(d.throw_coeff);
                 d.flow_part_velocity = el.attr_f32("FlowVpVelocity").unwrap_or(d.flow_part_velocity);
                 d.flow_wheel_velocity = el.attr_f32("FlowWheelVelocity").unwrap_or(d.flow_wheel_velocity);
@@ -592,8 +641,8 @@ impl DeathProps {
                 d.energy_part_chance = el.attr_f32("EnergyVpBlowProbability").unwrap_or(d.energy_part_chance);
                 d.energy_wheel_chance = el.attr_f32("EnergyWheelBlowProbability").unwrap_or(d.energy_wheel_chance);
             }
-            let number = |name: &str| attr(&doc, name).and_then(|v| v.trim().parse::<f32>().ok());
-            d.drop_chests = attr(&doc, "VehiclesDropChests").map_or(d.drop_chests, |v| v.trim().eq_ignore_ascii_case("true") || v.trim() == "1");
+            let number = |name: &str| doc.and_then(|d| attr(d, name)).and_then(|v| v.trim().parse::<f32>().ok());
+            d.drop_chests = doc.and_then(|d| attr(d, "VehiclesDropChests")).map_or(d.drop_chests, |v| v.trim().eq_ignore_ascii_case("true") || v.trim() == "1");
             d.drop_gun_probability = number("ProbabilityToDropGunsFromDeadVehicles").unwrap_or(d.drop_gun_probability);
             d.drop_article_probability = number("ProbabilityToDropArticlesFromDeadVehicles").unwrap_or(d.drop_article_probability);
             d.max_grouping_angle = number("MaxGroupingAngle").map_or(d.max_grouping_angle, |full| full.to_radians() * 0.5);
@@ -601,7 +650,7 @@ impl DeathProps {
             d.info_area_radius = number("InfoAreaRadius").map_or(d.info_area_radius, f32::trunc);
             d.info_update_timeout = number("InfoObjUpdateTimeout").unwrap_or(d.info_update_timeout);
             d.health_unit_price = number("HealthUnitPrice").unwrap_or(d.health_unit_price);
-            let color = |name: &str| attr(&doc, name).and_then(|v| u32::from_str_radix(v.trim(), 16).ok());
+            let color = |name: &str| doc.and_then(|d| attr(d, name)).and_then(|v| u32::from_str_radix(v.trim(), 16).ok());
             d.color_friend = color("ColorFriend").unwrap_or(d.color_friend);
             d.color_enemy = color("ColorEnemy").unwrap_or(d.color_enemy);
             d.color_captured = color("ColorTargetCaptured").unwrap_or(d.color_captured);
@@ -631,10 +680,10 @@ pub struct Difficulty {
 }
 
 impl Difficulty {
-    fn load(path: &Path) -> Self {
+    fn from_doc(doc: Option<&xml::Element>) -> Self {
         let mut levels = Vec::new();
-        if let Ok(doc) = xml::load(path) {
-            if let Some(list) = doc.child("DifficultyLevels") {
+        {
+            if let Some(list) = doc.and_then(|doc| doc.child("DifficultyLevels")) {
                 for el in list.children_named("Level") {
                     levels.push(DifficultyLevel {
                         name: el.attr("Name").unwrap_or("").to_string(),

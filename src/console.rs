@@ -115,8 +115,10 @@ impl Console {
             cvars: Vec::new(),
             defaults: std::collections::HashMap::new(),
             entered: Vec::new(),
-            font: text::system_font("Lucida Console", crate::ui::layout::get().console_font_size, 1),
-            notify_font: text::system_font("Impact", 9.0, 0),
+            // Шрифты растеризуются только при первом открытии консоли/включении строк: без `-console`
+            // это ~0,1 с на старте.
+            font: None,
+            notify_font: None,
             width: crate::ui::layout::space().0,
             height: crate::ui::layout::space().1,
         };
@@ -154,9 +156,29 @@ impl Console {
         self.open
     }
 
+    fn ensure_fonts(&mut self) {
+        if self.font.is_none() {
+            self.font = text::system_font("Lucida Console", crate::ui::layout::get().console_font_size, 1);
+        }
+        if self.notify_font.is_none() {
+            self.notify_font = text::system_font("Impact", 9.0, 0);
+        }
+    }
+
     /// `Toggle(bool)`.
     pub fn set_open(&mut self, open: bool) {
+        if open {
+            self.ensure_fonts();
+        }
         self.open = open;
+    }
+
+    /// Строки поверх игры (`/conDebug on|off`): шрифт нужен только при включении.
+    pub fn set_notify(&mut self, on: bool) {
+        if on {
+            self.ensure_fonts();
+        }
+        self.notify = on;
     }
 
     /// `SetScreenSize`: от пятой части экрана до всего.

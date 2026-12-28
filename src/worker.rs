@@ -45,6 +45,14 @@ fn worker(slot: usize) -> MutexGuard<'static, Worker> {
     w.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// Заранее поднять постоянные потоки кадра: первый `start` на Android стоит заметных миллисекунд
+/// (создание потока), а в первом кадре он попадал в замер рендера. Зовётся фоновым потоком при запуске.
+pub fn prewarm() {
+    for slot in 0..NAMES.len() {
+        drop(worker(slot));
+    }
+}
+
 /// `side` — в потоке отрисовки, `here` — в этом, одновременно; возвращает итоги обеих. Паника в `side` всплывает здесь.
 pub fn run<A: Send, B>(side: impl FnOnce() -> A + Send, here: impl FnOnce() -> B) -> (A, B) {
     // SAFETY: `pending` ждётся здесь же — `join` ниже или `Drop` при панике `here`, до конца заимствований `side`.
