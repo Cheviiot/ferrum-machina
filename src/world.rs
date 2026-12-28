@@ -783,13 +783,13 @@ impl World {
             walker_props: ws.walker_props.clone(),
             ..Default::default()
         };
-        let scene = crate::level::read_scene(game, &crate::level::map_file(map_dir, "dynamicscene.xml")).ok();
-        w.dynamic = crate::dynquests::Manager::load(game, map_dir, scene.as_ref());
+        let scene = crate::level::read_scene_shared(game, &crate::level::map_file(map_dir, "dynamicscene.xml")).ok();
+        w.dynamic = crate::dynquests::Manager::load(game, map_dir, scene.as_deref());
         w.schwarz_money = game.config_str("cp_schwarzIncludesMoney").is_none_or(|v| !matches!(v.trim(), "no" | "0" | "false"));
         w.pad_ids(first_id);
         // Сцена сейва несёт номера объектов (`ObjectId`, `LastId`): места под них — заранее, объекты
         // встают на свои номера, новые идут после.
-        if let Some(doc) = scene.as_ref() {
+        if let Some(doc) = scene.as_deref() {
             fn max_id(e: &xml::Element) -> i64 {
                 let own = e.attr("ObjectId").and_then(|v| v.trim().parse::<i64>().ok()).unwrap_or(-1);
                 e.children.iter().map(max_id).fold(own, i64::max)
@@ -803,7 +803,7 @@ impl World {
             }
             w.from_save = own >= 0;
         }
-        if let Some(doc) = scene.as_ref() {
+        if let Some(doc) = scene.as_deref() {
             w.collect(game, doc, None);
         }
         let unmarked = std::mem::take(&mut w.unmarked_gadgets);

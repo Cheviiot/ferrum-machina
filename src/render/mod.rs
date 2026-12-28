@@ -1059,7 +1059,10 @@ pub struct Renderer {
     /// Единичная матрица для геометрии, которая уже стоит в мировых координатах.
     identity: wgpu::Buffer,
     water: water::WaterPass,
-    water_reflection: Reusable<planar::Planar>,
+    /// Зеркальная сцена воды (`planar.rs`): нужна только при экранных/динамических отражениях (`Ssr`/`Dynamic`);
+    /// в обычном режиме (кубическая карта) не создаётся, в привязке воды — пустая текстура `planar_dummy`.
+    water_reflection: Option<planar::Planar>,
+    planar_dummy: wgpu::TextureView,
     /// Куб окружения динамических отражений (№208): создаётся по надобности (опция «Динамические»),
     /// в остальных режимах — только пустой куб `env_dummy`.
     env_cube: Option<envcube::EnvCube>,
@@ -2061,7 +2064,9 @@ struct ShadowPipelines {
 
 struct ScenePipelines {
     sky: wgpu::RenderPipeline,
-    stars: wgpu::RenderPipeline,
+    /// Редкие конвейеры (звёзды — только ночью/в ненастье, трассеры — только при выстрелах) создаются при
+    /// первой надобности: в обычном первом кадре меню/карты они не нужны.
+    stars: Option<wgpu::RenderPipeline>,
     terrain: wgpu::RenderPipeline,
     model: wgpu::RenderPipeline,
     model_two_sided: wgpu::RenderPipeline,
@@ -2070,7 +2075,7 @@ struct ScenePipelines {
     grass: wgpu::RenderPipeline,
     road: wgpu::RenderPipeline,
     road_underlay: wgpu::RenderPipeline,
-    tracer: wgpu::RenderPipeline,
+    tracer: Option<wgpu::RenderPipeline>,
 }
 
 /// Наборы привязок, на которых стоят конвейеры сцены.
@@ -2085,7 +2090,6 @@ fn scene_pipelines(device: &wgpu::Device, format: wgpu::TextureFormat, samples: 
     fn spec<'a>(label: &'a str, source: &'a str, layouts: &'a [&'a wgpu::BindGroupLayout], buffers: &'a [wgpu::VertexBufferLayout<'a>], cull: bool, blend: bool) -> PipelineSpec<'a> {
         PipelineSpec { label, source, layouts, buffers, cull, blend, bias: false, underlay: false, coverage: None, model_shader: ModelShader::General }
     }
-    let stars_source = crate::render::wgsl::SKY.replace("fn vs(", "fn vs_clouds(").replace("fn fs(", "fn fs_clouds(").replace("fn vs_stars(", "fn vs(").replace("fn fs_stars(", "fn fs(");
     let model_layouts = [l.globals, l.material];
     // Модели, дороги, трава: один шейдер, разные режимы. Покрытием выборок — только непрозрачные: у полотна дорог
     // альфа — смешивание.
@@ -2095,7 +2099,7 @@ fn scene_pipelines(device: &wgpu::Device, format: wgpu::TextureFormat, samples: 
     let model_spec = |cull, blend| PipelineSpec { bias: blend, coverage: Some(!blend), ..spec("model", &model_source, &model_layouts, &MODEL_BUFFERS, cull, blend) };
     ScenePipelines {
         sky: pipeline(device, format, samples, spec("sky", crate::render::wgsl::SKY, &[l.globals, l.sky], &[SKY_LAYOUT], false, true)),
-        stars: pipeline(device, format, samples, spec("stars", &stars_source, &[l.globals, l.sky], &[SKY_LAYOUT], false, true)),
+        stars: None,
         terrain: pipeline(device, format, samples, spec("terrain", terrain_source, &[l.globals, l.terrain], &[POSITION_LAYOUT], true, false)),
         model: pipeline(device, format, samples, model_spec(true, false)),
         model_two_sided: pipeline(device, format, samples, model_spec(false, false)),
@@ -2126,8 +2130,17 @@ fn scene_pipelines(device: &wgpu::Device, format: wgpu::TextureFormat, samples: 
             // Группа 2 — материал полотна (№298: где полотно непрозрачно, подложка не считается).
             ..spec("road underlay", terrain_source, &[l.globals, l.terrain, l.material], &MODEL_BUFFERS, true, false)
         }),
-        tracer: pipeline(device, format, samples, spec("tracer", crate::render::wgsl::TRACER, &[l.globals], &[POSITION_LAYOUT], false, true)),
+        tracer: None,
     }
+}
+
+fn scene_stars_pipeline(device: &wgpu::Device, format: wgpu::TextureFormat, samples: u32, l: &SceneLayouts) -> wgpu::RenderPipeline {
+    let source = crate::render::wgsl::SKY.replace("fn vs(", "fn vs_clouds(").replace("fn fs(", "fn fs_clouds(").replace("fn vs_stars(", "fn vs(").replace("fn fs_stars(", "fn fs(");
+    pipeline(device, format, samples, PipelineSpec { label: "stars", source: &source, layouts: &[l.globals, l.sky], buffers: &[SKY_LAYOUT], cull: false, blend: true, bias: false, underlay: false, coverage: None, model_shader: ModelShader::General })
+}
+
+fn scene_tracer_pipeline(device: &wgpu::Device, format: wgpu::TextureFormat, samples: u32, l: &SceneLayouts) -> wgpu::RenderPipeline {
+    pipeline(device, format, samples, PipelineSpec { label: "tracer", source: crate::render::wgsl::TRACER, layouts: &[l.globals], buffers: &[POSITION_LAYOUT], cull: false, blend: true, bias: false, underlay: false, coverage: None, model_shader: ModelShader::General })
 }
 
 const POSITION_LAYOUT: wgpu::VertexBufferLayout = wgpu::VertexBufferLayout {
@@ -2681,6 +2694,10 @@ impl Renderer {
         let rt_reflections = graphics.ray_traced() && rt_supported;
         let map_dir = game.root.join("data/maps").join(&level.name);
         let scene_layouts = SceneLayouts { globals: &globals_layout, sky: &sky_layout, terrain: &terrain_layout, material: &material_layout };
+        let planar_dummy = upload_texture(&device, &queue, &dds::Texture::from_rgba(1, 1, vec![0, 0, 0, 255]));
+        // Зеркало воды нужно только для экранных/динамических отражений (и не при трассировке лучей).
+        let need_planar = graphics.water_improved() && !rt_reflections
+            && matches!(graphics.reflections, crate::graphics::Reflections::Ssr | crate::graphics::Reflections::Dynamic);
         // Заставка: текстуры ландшафта — ещё часть загрузки карты (`LoadingDots`).
         crate::loading::put(60, "LoadingDots");
 
@@ -2716,8 +2733,9 @@ impl Renderer {
             });
             let h_water = scope.spawn(|| {
                 let refraction = carried_refraction.take().unwrap_or_else(|| refraction::Refraction::new(&device, samples));
-                let planar = carried_planar.take().unwrap_or_else(|| planar::Planar::new(&device, format, &scene_layouts));
-                let water = water::WaterPass::new(&device, &queue, SCENE_FORMAT, &globals_layout, (samples, rt_reflections), game, level, &planar.view, &refraction);
+                let planar = carried_planar.take().or_else(|| need_planar.then(|| planar::Planar::new(&device, format, &scene_layouts)));
+                let reflection = planar.as_ref().map_or(&planar_dummy, |p| &p.view);
+                let water = water::WaterPass::new(&device, &queue, SCENE_FORMAT, &globals_layout, (samples, rt_reflections), game, level, reflection, &refraction);
                 (planar, water, refraction)
             });
             let h_envcube = scope.spawn(|| {
@@ -3298,7 +3316,8 @@ impl Renderer {
             wind_dust: wind_dust::Dust::new(&level.tiles),
             airflow: Default::default(),
             water,
-            water_reflection: Reusable::new(water_reflection),
+            water_reflection,
+            planar_dummy,
             env_cube,
             env_dummy,
             ray,
@@ -3501,7 +3520,7 @@ impl Renderer {
     pub fn scene_bundle_stats(&self) -> [(u64, u64); 2] {
         let scene = self.scene_bundles.iter().chain(self.static_profile.iter())
             .fold((0, 0), |(b, h), c| (b + c.builds, h + c.hits));
-        [scene, self.water_reflection.bundle_stats()]
+        [scene, self.water_reflection.as_ref().map_or((0, 0), |p| p.bundle_stats())]
     }
 
     /// Группа 0 кадра заново: сменился лайтмап или текстура истории SSR.
@@ -5410,7 +5429,8 @@ impl Renderer {
         *self.ao = ao::AoPass::new(device, samples);
         *self.god_rays = godrays::GodRays::new(device, SCENE_FORMAT, &self.globals_layout, samples);
         *self.refraction = refraction::Refraction::new(device, samples);
-        self.water.rebind(device, &self.water_reflection.view, &self.refraction);
+        let reflection = self.water_reflection.as_ref().map_or(&self.planar_dummy, |p| &p.view);
+        self.water.rebind(device, reflection, &self.refraction);
         self.rebuild_globals_bind();
         // Окна с моделями уже поставлены на этот кадр (`set_model_views`) — их цели меняются на месте.
         for p in self.previews.values_mut() {
@@ -5632,6 +5652,15 @@ impl Renderer {
     pub fn render_frame(&mut self, target: &wgpu::TextureView, camera: &Camera) -> wgpu::SubmissionIndex {
         let shown_camera = self.shake.camera(camera);
         let camera = &shown_camera;
+        // Редкие конвейеры сцены — по надобности (звёзды/трассеры не нужны в обычном первом кадре).
+        if self.scene_pipes.stars.is_none() && self.show_stars && self.stars.is_some() {
+            let layouts = SceneLayouts { globals: &self.globals_layout, sky: &self.sky_layout, terrain: &self.terrain_layout, material: &self.material_layout };
+            self.scene_pipes.stars = Some(scene_stars_pipeline(&self.device, SCENE_FORMAT, self.samples, &layouts));
+        }
+        if self.scene_pipes.tracer.is_none() && !self.tracers.is_empty() {
+            let layouts = SceneLayouts { globals: &self.globals_layout, sky: &self.sky_layout, terrain: &self.terrain_layout, material: &self.material_layout };
+            self.scene_pipes.tracer = Some(scene_tracer_pipeline(&self.device, SCENE_FORMAT, self.samples, &layouts));
+        }
         let grass_far = self.graphics.grass_quality.distance();
         let [dense_start, dense_end] = self.grass_order.density_range(self.graphics.grass_quality);
         if self.globals.grass_quality[0] != grass_far {
@@ -5728,10 +5757,18 @@ impl Renderer {
             .then(|| self.water.plane(camera, &view_planes, draw_far)).flatten();
         let mut rebind = self.refraction.ensure(&self.device, refract_on.then_some(self.size));
         if water_plane.is_some() {
-            rebind |= self.water_reflection.ensure(&self.device, self.size);
+            if self.water_reflection.is_none() {
+                let layouts = SceneLayouts { globals: &self.globals_layout, sky: &self.sky_layout, terrain: &self.terrain_layout, material: &self.material_layout };
+                self.water_reflection = Some(planar::Planar::new(&self.device, self.format, &layouts));
+                rebind = true;
+            }
+            if let Some(p) = self.water_reflection.as_mut() {
+                rebind |= p.ensure(&self.device, self.size);
+            }
         }
         if rebind {
-            self.water.rebind(&self.device, &self.water_reflection.view, &self.refraction);
+            let reflection = self.water_reflection.as_ref().map_or(&self.planar_dummy, |p| &p.view);
+            self.water.rebind(&self.device, reflection, &self.refraction);
         }
         let refract = refract_rect.is_some();
         // Рябь от объектов в улучшенной воде (`ripples.rs`): показанные подвижные модели — с габаритами.
@@ -6086,7 +6123,9 @@ impl Renderer {
         }
         lap(9, &mut self.prof);
         if let Some(height) = water_plane {
-            self.water_reflection.draw(self, &mut encoder, camera, height, refract_rect);
+            if let Some(p) = &self.water_reflection {
+                p.draw(self, &mut encoder, camera, height, refract_rect);
+            }
             if let Some(t) = self.gpu_timer.as_mut() { t.mark(&mut encoder, "отражение воды"); }
         }
         // Волны «Ультра» (`ocean.rs`) — только когда вода в кадре.
@@ -6284,7 +6323,7 @@ impl Renderer {
                 pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint16);
                 pass.draw_indexed(0..*count, 0, 0..1);
                 if let (true, Some(stars)) = (self.show_stars, &self.stars) {
-                    pass.set_pipeline(&self.scene_pipes.stars);
+                    pass.set_pipeline(self.scene_pipes.stars.as_ref().expect("конвейер звёзд"));
                     pass.set_bind_group(1, stars, &[]);
                     pass.draw_indexed(0..*count, 0, 0..1);
                 }
@@ -6399,7 +6438,7 @@ impl Renderer {
                 pass.set_bind_group(0, &self.globals_bind, &[]);
             }
             if !tracer_vertices.is_empty() {
-                pass.set_pipeline(&self.scene_pipes.tracer);
+                pass.set_pipeline(self.scene_pipes.tracer.as_ref().expect("конвейер трассеров"));
                 pass.set_vertex_buffer(0, self.tracer_buffer.slice(..));
                 pass.draw(0..tracer_vertices.len() as u32, 0..1);
             }

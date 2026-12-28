@@ -6038,6 +6038,16 @@ impl Drive {
     /// `LoadVisitedMap`) с номерами после выданных, в него встают переехавшие объекты игрока
     /// (`PutPassedObjectsToObjContainer`), а машина игрока — в локацию прибытия (`SetPositionToPlayerVehicle`).
     pub fn start_scripts_with(&mut self, game: &Game, level: &Level, carry: Option<Carry>) {
+        self.start_scripts_inner(game, level, carry, None);
+    }
+
+    /// То же с заранее прочитанным `World::load` (его можно готовить на главном потоке, пока в соседнем
+    /// собирается рендер карты: `World` содержит `Rc` и не переносится между потоками).
+    pub fn start_scripts_with_world(&mut self, game: &Game, level: &Level, world: crate::world::World) {
+        self.start_scripts_inner(game, level, None, Some(world));
+    }
+
+    fn start_scripts_inner(&mut self, game: &Game, level: &Level, carry: Option<Carry>, preloaded: Option<crate::world::World>) {
         let map_dir = game.root.join("data/maps").join(&level.name);
         let mut carry = carry;
         if let Some(c) = carry.as_mut() {
@@ -6046,9 +6056,12 @@ impl Drive {
             self.pending_groups = std::mem::take(&mut c.groups);
         }
         let again = carry.as_ref().is_some_and(|c| c.revisit);
-        let mut w = match carry.as_mut() {
-            None => world::World::load(game, &map_dir, &level.name, level.terrain.world_size()),
-            Some(c) => world::World::load_after(game, &map_dir, &level.name, level.terrain.world_size(), c.script.next_id()),
+        let mut w = match preloaded {
+            Some(w) => w,
+            None => match carry.as_mut() {
+                None => world::World::load(game, &map_dir, &level.name, level.terrain.world_size()),
+                Some(c) => world::World::load_after(game, &map_dir, &level.name, level.terrain.world_size(), c.script.next_id()),
+            },
         };
         // Новая игра — первая карта (`firstLevel`) не из сейва и не переездом: своё правило движка — погода без ненастья
         // (иначе гром во вступлении r1m1) и скин машины игрока 0, а не случайный; скрипты карты могут сменить оба.

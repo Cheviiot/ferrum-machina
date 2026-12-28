@@ -713,6 +713,30 @@ pub fn read_scene(game: &Game, file: &std::path::Path) -> Result<xml::Element> {
     Ok(scene)
 }
 
+/// Та же сцена, но обработанное дерево кэшируется на процесс: её читают `Level::load`, `world::World::load`,
+/// города, странники и зоны одной загрузки карты — без копии дерева на 9 тысяч объектов на каждый вызов.
+/// Подменённые сейвом сцены (`SCENES`) не кэшируются: они зависят от загрузки.
+pub fn read_scene_shared(game: &Game, file: &std::path::Path) -> Result<std::sync::Arc<xml::Element>> {
+    let overridden = file.parent().is_some_and(|dir| SCENES.with(|s| s.borrow().contains_key(&scene_key(dir))));
+    if overridden {
+        let mut scene = read_scene_raw(file)?;
+        validate_saved_gang_parts(game, &mut scene);
+        inherit_settlement_belong(game, &mut scene, None);
+        return Ok(std::sync::Arc::new(scene));
+    }
+    use std::sync::{Arc, Mutex, OnceLock};
+    static CACHE: OnceLock<Mutex<HashMap<(PathBuf, PathBuf), Arc<xml::Element>>>> = OnceLock::new();
+    let key = (game.root.clone(), file.to_path_buf());
+    if let Some(hit) = CACHE.get_or_init(|| Mutex::new(HashMap::new())).lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
+        return Ok(hit.clone());
+    }
+    let mut scene = xml::load_shared(file)?.as_ref().clone();
+    inherit_settlement_belong(game, &mut scene, None);
+    let scene = Arc::new(scene);
+    let hit = CACHE.get_or_init(|| Mutex::new(HashMap::new())).lock().unwrap_or_else(|e| e.into_inner()).entry(key).or_insert(scene).clone();
+    Ok(hit)
+}
+
 /// В старом сейве у машины банды могло остаться орудие с прежней кабины (№351).
 fn validate_saved_gang_parts(game: &Game, node: &mut xml::Element) {
     let proto = node.attr("Prototype").unwrap_or("");
@@ -848,7 +872,7 @@ impl Level {
                 let mut player = None;
                 let mut vehicles = Vec::new();
                 let debris = scene_debris(&scene_path);
-                match read_scene(game, &scene_path) {
+                match read_scene_shared(game, &scene_path) {
                     Ok(scene) => {
                         collect_scene(&scene, game, &terrain, &mut placements, &mut targets);
                         collect_wires(&scene, game, &mut placements, &mut wires);

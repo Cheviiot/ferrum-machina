@@ -2060,16 +2060,21 @@ impl App {
             Vec::new()
         };
         let preload_ui_cached = preload_ui.clone();
-        let (mut screen, renderer_res) = std::thread::scope(|scope| {
+        let (mut screen, renderer_res, preloaded_world) = std::thread::scope(|scope| {
             let (dev, q, fmt, size) = (device.clone(), queue.clone(), config.format, (config.width, config.height));
             let h = scope.spawn(move || Renderer::new(dev, q, fmt, size, game, level, args.fog, graphics, preload_ui));
             let mut screen = ui::splash::Splash::new(game, &level.name, LOAD_STAGES, main_menu).map(|s| ui::splash::Screen::new(s, &device, &queue, config.format));
             if let Some(s) = screen.as_mut() {
                 s.present(&surface);
             }
+            // Пока рендер мира собирается в соседнем потоке, главный поток не простаивает: читает реестр карты
+            // (`World::load`, содержит `Rc` и остаётся на главном потоке) — потом `start_scripts` сразу к делу.
+            let map_dir = game.root.join("data/maps").join(&level.name);
+            let world = crate::world::World::load(game, &map_dir, &level.name, level.terrain.world_size());
             let renderer = h.join().unwrap_or_else(|_| std::panic::resume_unwind(Box::new("поток рендера")));
-            (screen, renderer)
+            (screen, renderer, world)
         });
+        let mut preloaded_world = Some(preloaded_world);
         let mut renderer = renderer_res?;
         let built = loading::scope(
             &mut |p, s| {
@@ -2089,7 +2094,10 @@ impl App {
                     stage_init();
                     if let Some(drive) = &mut drive {
                         drive.skip_intro = args.skip_intro.then_some(args.car);
-                        drive.start_scripts(game, level);
+                        match preloaded_world.take() {
+                            Some(world) => drive.start_scripts_with_world(game, level, world),
+                            None => drive.start_scripts(game, level),
+                        }
                         drive.run_lua(&args.lua);
                         let (pos, target) = drive.chase(0.0, level);
                         camera.pos = pos;
@@ -4077,11 +4085,21 @@ fn install_world(level_slot: &mut Level, hud_slot: &mut Option<ui::hud::Hud>, dr
 fn start_level(game: &Game, renderer: &mut Renderer, name: &str, fog: (f32, f32)) -> Result<(Level, Drive)> {
     let started = Instant::now();
     let mut level = Level::load(game, name).with_context(|| format!("карта {name}"))?;
-    let mut next_renderer = renderer.for_level(game, &level, fog)?;
+    // Сборка рендера карты и чтение реестра `World` независимы: рендер — в соседнем потоке, `World` (с `Rc`) —
+    // на главном; `Drive::new` и `start_scripts` получают уже готовые оба.
+    let map_dir = game.root.join("data/maps").join(&level.name);
+    let world_size = level.terrain.world_size();
+    let (next_renderer, world) = std::thread::scope(|scope| {
+        let h = scope.spawn(|| renderer.for_level(game, &level, fog));
+        let world = crate::world::World::load(game, &map_dir, &level.name, world_size);
+        let next = h.join().unwrap_or_else(|_| std::panic::resume_unwind(Box::new("поток рендера карты")));
+        (next, world)
+    });
+    let mut next_renderer = next_renderer?;
     stage_world();
     let mut drive = Drive::new(game, &level, &mut next_renderer, None, &drive::Outfit::default()).ok_or_else(|| anyhow::anyhow!("не удалось собрать машину игрока на карте {name}"))?;
     stage_init();
-    drive.start_scripts(game, &level);
+    drive.start_scripts_with_world(game, &level, world);
     drive.sync(game, &mut level, &mut next_renderer);
     replace_renderer(renderer, next_renderer);
     loading::put(100, "InitWorld");
