@@ -934,7 +934,7 @@ impl Physics {
 
     /// Твёрдая модель, которую включают и выключают (ворота города): её коллайдеры.
     pub fn add_switchable_solid(&mut self, game: &Game, model: &str, at: Mat4) -> Vec<ColliderHandle> {
-        let Some(m) = game.model_file(model).and_then(|f| gam::Model::load(&f).ok()) else { return Vec::new() };
+        let Some(m) = game.model_file(model).and_then(|f| gam::Model::shared(&f).ok()) else { return Vec::new() };
         let (scale, rot, pos) = at.to_scale_rotation_translation();
         let before: std::collections::HashSet<ColliderHandle> = self.bodies.get(self.world_body).map(|b| b.colliders().iter().copied().collect()).unwrap_or_default();
         self.add_model_solid(&m, pos, rot, scale, None);
@@ -944,9 +944,9 @@ impl Physics {
     pub fn add_scripted_breakable(&mut self, game: &Game, id: i32, proto: &str, model: &str, at: Mat4) -> Vec<ColliderHandle> {
         let Some(b) = crate::level::breakable_of(game, proto) else { return Vec::new() };
         let (scale, rot, pos) = at.to_scale_rotation_translation();
-        let model = game.model_file(model).and_then(|file| gam::Model::load(&file).ok());
+        let model = game.model_file(model).and_then(|file| gam::Model::shared(&file).ok());
         let half = b.size * scale.abs() * 0.5;
-        let (shapes, _) = breakable_shapes(model.as_ref(), scale, half);
+        let (shapes, _) = breakable_shapes(model.as_deref(), scale, half);
         let place = iso(pos, rot);
         shapes.into_iter().map(|(shape, local)| {
             let handle = self.insert_breakable_shape(shape, place * local);
@@ -963,7 +963,7 @@ impl Physics {
 
     /// Часть дота из скрипта: луч и волна должны видеть тот же индекс, что у части из сцены.
     pub fn add_target_part(&mut self, game: &Game, p: &crate::level::Placement, index: usize) {
-        if let Some(model) = game.model_file(&p.model).and_then(|f| gam::Model::load(&f).ok()) {
+        if let Some(model) = game.model_file(&p.model).and_then(|f| gam::Model::shared(&f).ok()) {
             self.add_model_solid(&model, p.pos, p.rot, p.scale, Some(index));
         }
     }
@@ -1005,14 +1005,14 @@ impl Physics {
         self.water_surface = Some(level.water.clone());
         self.add_pass_walls(level);
         self.load_soil(game, level);
-        let mut models: HashMap<&str, Option<gam::Model>> = HashMap::new();
+        let mut models: HashMap<&str, Option<std::sync::Arc<gam::Model>>> = HashMap::new();
         // Формы столкновений модели (тримеш + геомы) от экземпляра не зависят: строим один раз на (модель, масштаб),
         // остальные экземпляры вставляют тот же `SharedShape` (ссылка). На r1m1 2386 твёрдых тел из ~сотни моделей —
         // прежде тримеш и его дерево строились заново на каждый куст и забор (~0,3 с на Android).
         let mut shapes: HashMap<(&str, [u32; 3]), Vec<(SharedShape, Isometry3<f32>)>> = HashMap::new();
         let mut count = 0;
         for (index, p) in level.placements.iter().enumerate().filter(|(_, p)| p.solid) {
-            let model = models.entry(p.model.as_str()).or_insert_with(|| game.model_file(&p.model).and_then(|f| gam::Model::load(&f).ok()));
+            let model = models.entry(p.model.as_str()).or_insert_with(|| game.model_file(&p.model).and_then(|f| gam::Model::shared(&f).ok()));
             let Some(model) = model else { continue };
             let key = (p.model.as_str(), p.scale.to_array().map(f32::to_bits));
             let list = shapes.entry(key).or_insert_with(|| model_solid_shapes(model, p.scale));
@@ -1114,8 +1114,8 @@ impl Physics {
             let place = iso(pos, p.rot);
             let half_size = b.size * p.scale.abs() * 0.5;
             let half = Vector3::new(half_size.x, half_size.y, half_size.z);
-            let model = models.entry(p.model.as_str()).or_insert_with(|| game.model_file(&p.model).and_then(|f| gam::Model::load(&f).ok()));
-            let (shapes, model_shapes) = breakable_shapes(model.as_ref(), p.scale, half_size);
+            let model = models.entry(p.model.as_str()).or_insert_with(|| game.model_file(&p.model).and_then(|f| gam::Model::shared(&f).ok()));
+            let (shapes, model_shapes) = breakable_shapes(model.as_deref(), p.scale, half_size);
             // `GetBounds` — полные размеры первой формы (коробки); половина большей из X и Z — высота шарнира.
             let hinge = shapes[0].0.as_cuboid().map_or(half.x.max(half.z), |c| c.half_extents.x.max(c.half_extents.z));
             let colliders: Vec<ColliderHandle> = shapes

@@ -3507,14 +3507,15 @@ impl App {
                     let fog = self.args.fog;
                     match splash_load(&self.game, state, self.menu.as_ref(), &map, LOAD_STAGES + 1, |r| load_game(&self.game, r, &dir, fog)) {
                         Ok((level, drive, hud)) => {
-                            self.level = level;
-                            state.hud = Some(hud);
+                            let old_level = std::mem::replace(&mut self.level, level);
+                            let old_hud = std::mem::replace(&mut state.hud, Some(hud));
                             if let Some(sc) = drive.script.as_ref() {
                                 let name = save::read(&dir).ok().map(|_| dir.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()).unwrap_or_default();
                                 let shown = save::list(&self.game, &self.game.root, self.menu.as_ref().and_then(|m| m.profile.as_deref()).unwrap_or("default")).into_iter().find(|s| s.dir == dir).map_or(name, |s| s.name);
                                 sc.shared.borrow_mut().messages.push(script::Message { important: true, by_id: true, text: "GameWasLoaded".into(), params: vec![script::MsgParam::Str(shown)] });
                             }
-                            state.drive = Some(drive);
+                            spawn_drop((old_level, old_hud));
+                            drop(state.drive.replace(drive));
                             state.free = false;
                             self.death_shown = false;
                         }
@@ -3534,9 +3535,7 @@ impl App {
                     let fog = self.args.fog;
                     match splash_load(&self.game, state, self.menu.as_ref(), &name, LOAD_STAGES, |r| start_level(&self.game, r, &name, fog)) {
                         Ok((level, drive, hud)) => {
-                            self.level = level;
-                            state.hud = Some(hud);
-                            state.drive = Some(drive);
+                            install_world(&mut self.level, &mut state.hud, &mut state.drive, level, drive, hud);
                             state.free = false;
                             state.loading = None;
                             state.pending = 0.0;
@@ -3571,9 +3570,7 @@ impl App {
                     let map = carry.passage.map.clone();
                     match splash_load(&self.game, state, self.menu.as_ref(), &map, LOAD_STAGES, |r| next_map(&self.game, r, carry, fog)) {
                         Ok((level, drive, hud)) => {
-                            self.level = level;
-                            state.hud = Some(hud);
-                            state.drive = Some(drive);
+                            install_world(&mut self.level, &mut state.hud, &mut state.drive, level, drive, hud);
                         }
                         Err(e) => eprintln!("переезд: {e:#}"),
                     }
@@ -3921,8 +3918,14 @@ fn splash_load(game: &Game, state: &mut State, menu: Option<&ui::menu::Menu>, ma
     // загрузки тоже ждёт (интерфейс карты целиком), фоновое чтение кадр окна включает после себя.
     render::loader::set_async(false);
     let load = |renderer: &mut Renderer| {
-        let (level, drive) = load(renderer)?;
-        let hud = ui::hud::Hud::new(game, &level.name);
+        // HUD (окна интерфейса карты) собирается, пока грузится сама карта (на Android ~0,06–0,08 с).
+        let (loaded, hud) = std::thread::scope(|scope| {
+            let h = scope.spawn(|| ui::hud::Hud::new(game, map));
+            let loaded = load(renderer);
+            let hud = h.join().unwrap_or_else(|_| std::panic::resume_unwind(Box::new("поток HUD")));
+            (loaded, hud)
+        });
+        let (level, drive) = loaded?;
         preload_interface(game, renderer, menu, Some((&hud, &drive)));
         Ok((level, drive, hud))
     };
@@ -3948,14 +3951,27 @@ fn stage_init() {
 
 /// Заменить рендер карты: старый освобождает GPU-ресурсы (~0,3 с на Android) в фоновом потоке, чтобы загрузка
 /// карты и первый кадр новой не ждали этого.
-fn replace_renderer(renderer: &mut Renderer, next: Renderer) {
-    let old = std::mem::replace(renderer, next);
+fn spawn_drop<T: Send + 'static>(value: T) {
     #[cfg(target_os = "android")]
     {
-        let _ = std::thread::Builder::new().name("drop renderer".into()).spawn(move || drop(old));
+        let _ = std::thread::Builder::new().name("drop".into()).spawn(move || drop(value));
     }
     #[cfg(not(target_os = "android"))]
-    drop(old);
+    drop(value);
+}
+
+fn replace_renderer(renderer: &mut Renderer, next: Renderer) {
+    let old = std::mem::replace(renderer, next);
+    spawn_drop(old);
+}
+
+/// Поставить новую карту и бой: старые (рендер заменён отдельно) освобождаем фоном — их `Drop` на Android
+/// занимает сотни миллисекунд (мир, скрипты, Lua).
+fn install_world(level_slot: &mut Level, hud_slot: &mut Option<ui::hud::Hud>, drive_slot: &mut Option<Drive>, level: Level, drive: Drive, hud: ui::hud::Hud) {
+    let old_level = std::mem::replace(level_slot, level);
+    let old_hud = std::mem::replace(hud_slot, Some(hud));
+    spawn_drop((old_level, old_hud));
+    drop(drive_slot.replace(drive));
 }
 
 /// Загрузить карту заново, с новыми скриптами (`/map` из меню: новая игра, выход в главное меню):

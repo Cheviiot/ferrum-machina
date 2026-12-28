@@ -633,6 +633,27 @@ const CHUNK: f32 = 256.0;
 /// `joint5`) виден в ней, и к въезду игрока нос открыт целиком; ход кадров оригинала (`SgAnimatedModelNode::Think` →
 /// `MoveFrame`) тот же, что у нас, и откуда ускорение — в retruxx не найдено. Решение пользователя 25.10.2026: явное
 /// правило — кадр 10 мс (весь клип за 16,7 с, `AnimatedModel::SetFps`).
+/// Модель принадлежит подлодке (`submarine_clip_speed` меняет ей частоту анимаций, поэтому из общего кэша её
+/// берут копией). Список моделей подлодок игры собирается один раз.
+fn is_submarine_model(game: &Game, model_id: &str) -> bool {
+    use std::sync::Mutex;
+    static CACHE: Mutex<Option<(std::path::PathBuf, std::collections::HashSet<String>)>> = Mutex::new(None);
+    let mut guard = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if guard.as_ref().is_none_or(|(root, _)| root != &game.root) {
+        let mut names = std::collections::HashSet::new();
+        names.insert("submarina".to_string());
+        for p in game.prototype_names() {
+            if game.prototype_attr(p, "Class") == Some("Submarine") {
+                if let Some(m) = game.prototype_model(p) {
+                    names.insert(m.to_ascii_lowercase());
+                }
+            }
+        }
+        *guard = Some((game.root.clone(), names));
+    }
+    guard.as_ref().is_some_and(|(_, names)| names.contains(&model_id.to_ascii_lowercase()))
+}
+
 fn submarine_clip_speed(game: &Game, model_id: &str, model: &mut gam::Model) {
     let fps = if model_id.eq_ignore_ascii_case("submarina") { 10 } else {
         let Some(proto) = game.prototype_names().find(|p| game.prototype_attr(p, "Class") == Some("Submarine") && game.prototype_model(p).is_some_and(|m| m.eq_ignore_ascii_case(model_id))) else { return };
@@ -2364,11 +2385,11 @@ impl Renderer {
         let build = |id: StaticKey<'_>, lstats: &mut Stats| -> Result<Option<(ModelGpu, Vec<u32>, usize)>, String> {
             let instances = &by_model[&id];
             let Some(path) = game.model_file(id.0) else { return Ok(None) };
-            let model = gam::Model::load(&path).map_err(|e| format!("{e:#}"))?;
+            // Общий кэш разобранных GAM (`gam::Model::shared`): те же модели читают физика столкновений и машины.
+            let model = gam::Model::shared(&path).map_err(|e| format!("{e:#}"))?;
             let radius = model_radius(&model);
             let (meshes, materials) = factory.model_cfg(&model, id.1, id.2, Shading::Lit, lstats).ok_or_else(|| "нет скинов".to_string())?;
             let bounds = [Vec3::from(model.bbox_min), Vec3::from(model.bbox_max)];
-            let model = std::sync::Arc::new(model);
             let anim = Animated::new(model.clone(), &meshes).map(Box::new);
             let shadow_meshes = (anim.is_none() && !thin.contains(id.0)).then(|| shadowmesh::merge(&device, &model, &meshes, &materials)).flatten();
             let (order, chunks) = chunk_instances(instances, radius);
@@ -3391,12 +3412,18 @@ impl Renderer {
         if !self.dynamic_cache.contains_key(key) {
             if !self.dynamic_parts.contains_key(model_id) {
                 let file = game.model_file(model_id)?;
-                let mut model = match loader::take_model(&file) {
-                    Some(m) => m.ok()?,
-                    None => gam::Model::load(&file).ok()?,
+                // Скорость анимаций подлодок правится (`submarine_clip_speed`): её модель не берём из общего кэша.
+                let model = if is_submarine_model(game, model_id) {
+                    let mut owned = gam::Model::load(&file).ok()?;
+                    submarine_clip_speed(game, model_id, &mut owned);
+                    std::sync::Arc::new(owned)
+                } else {
+                    match loader::take_model(&file) {
+                        Some(m) => std::sync::Arc::new(m.ok()?),
+                        None => gam::Model::shared(&file).ok()?,
+                    }
                 };
-                submarine_clip_speed(game, model_id, &mut model);
-                let parts = DynamicParts { model: std::sync::Arc::new(model), skins: HashMap::new(), buffers: Vec::new() };
+                let parts = DynamicParts { model, skins: HashMap::new(), buffers: Vec::new() };
                 self.dynamic_parts.insert(model_id.to_string(), parts);
             }
             let parts = self.dynamic_parts.get_mut(model_id)?;
