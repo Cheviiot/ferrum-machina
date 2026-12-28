@@ -1,144 +1,218 @@
-# Атлас экранных кнопок (тач-управление): промпты для генерации
+# Экранные кнопки в стиле HUD Ex Machina: промпты v2 (круглые и квадратные, верхний бар)
 
-> **Статус:** спрайты сгенерированы встроенным `image_gen` Codex (ChatGPT-подписка) по этим промптам и лежат
-> в `assets/ui/touch/` (17 PNG: 7 кнопок, 7 активных состояний, стик из 3 частей). `build.rs` встраивает их в
-> бинарник (`TOUCH_ASSETS`), `src/touch.rs` рисует кнопки/стик этими спрайтами (без файлов — процедурные кружки).
-> Спрайты приглушены (S×0.78, V×0.86), чтобы не спорить с HUD. Раскладка (`Layout::new`) считается в
-> пропорциях экрана (высота 1080, ширина 1080×aspect), поэтому круги остаются круглыми при растяжении
-> интерфейса 4:3 на 16:9: стик — слева внизу; ОГОНЬ — крупная справа внизу, КАМЕРА/РУЧНИК/ГУДОК — дугой
-> вокруг неё (183°/222°/261°); КУЗОВ/КАРТА/МЕНЮ — ровным рядком слева под миникартой. Размеры под палец:
-> ОГОНЬ ~203 px, малые ~130 px, служебные ~116 px (в 1080p). Промпты ниже — исходные, по ним генерировалось;
-> при перегенерации кладите новые PNG с теми же именами.
+> **Статус:** промпты подготовлены (задача 622). Текущие PNG в `assets/ui/touch/` — v1 (крупные латунные медальоны);
+> после генерации v2 положить файлы с теми же именами (плюс `_sq` для квадратных) — движок подхватит их без правок
+> кода, раскладку под верхний бар поправим в `src/touch.rs` отдельным коммитом.
 
-Цель — заменить процедурные серые кружки экранных кнопок (`src/touch.rs`: `mem:touch/disc|ring` + подписи
-шрифтом) на собственные спрайты в стиле интерфейса Ex Machina / Hard Truck Apocalypse: тёмный потёртый
-металл, ржавчина, латунь, гравировка, мягкий блик сверху-слева.
+**Цель:** заменить экранные кнопки на спрайты, которые на 100% продолжают оригинальный HUD Ex Machina / Hard Truck
+Apocalypse (2005): тёмный замасленный металл, потёртая оливково-коричневая краска, латунно-оливковая гравировка,
+заклёпки, многослойные фаски, чернёные панели. Кнопки должны выглядеть не «украшением поверх игры», а вынутыми из
+атласа верхнего бара: квадратные — модульные плиты, встающие в ряд в верхний бар (как центральная панель с
+индикаторами), круглые — такие же приборы/шайбы, как правый спидометр и кольцо миникарты.
 
-## 1. Единый стиль (вставлять в каждый промпт)
+**Референс для генератора:** приложить скрин верхнего бара (миникарта слева, центральная панель с зелёными/синими
+сегментами и силуэтом грузовика, круглый спидометр справа). Если генератор умеет `reference image` — приложить его к
+каждому промпту; после первой удачной кнопки прикладывать и её как референс стиля для остальных.
 
-**Art direction (EN, для моделей):**
+## 1. Палитра (снята с HUD)
 
-```
-Ex Machina / Hard Truck Apocalypse (2005) post-apocalyptic game UI style, weathered wasteland machinery:
-dark gunmetal steel disc with a thick worn rusty-brass beveled rim, chipped olive and rust paint, pitted
-metal texture, small rivets around the edge, engraved icon in worn mustard-khaki paint (like the main menu
-lettering), fine scratches and dirt in crevices, soft top-left bevel highlight and bottom-right inner shadow,
-muted dirty palette (dark iron #23201c, rusty brown #4a3524, aged brass #8a6a36, khaki #c9b458, steel #6b7076),
-2D game sprite, slight bevel relief, hand-painted 2000s game interface texture, crisp at small size,
-centered, perfectly circular, front view, isolated on transparent background
-```
+- чёрное железо `#1b1a17`, тёмная сталь `#2b2823`, оливково-коричневый грунт `#3d382f`, `#51493b`
+- потёртая латунь `#8a7350`, хаки-золото гравировки `#c9b26a`, `#b29a62`
+- патина `#6f7a63`, ржавчина `#8a4a2a` (только в щелях и на кромках)
+- янтарное свечение нажатия `#e0a63a` (в референсе — янтарные цифры и зелёные/синие сегменты индикаторов)
+- свет всегда сверху-слева, тень снизу-справа; без перспективы, без внешней падающей тени.
 
-**Палитра (для сверки):**
-- тёмное железо `#23201c`, ржаво-коричневый `#4a3524`, старая латунь `#8a6a36`,
-  хаки-гравировка `#c9b458`, сталь `#6b7076`, тёмная фаска `#12100d`.
-- Свет всегда сверху-слева, тень снизу-справа. Без перспективы и наклона.
+## 2. Технические параметры
 
-**Negative prompt (обязательно):**
+- PNG RGBA с прозрачностью, 1:1, **512×512** (стик — 1024×1024). Круг/плита занимает 88–92% кадра, поля 4–6%.
+- Если генератор не умеет альфу: в конец промпта добавить `isolated on solid pure black background` (не белый —
+  тёмный металл на белом даёт светлую кайму), потом вырезать фон маской/скриптом; или сгенерировать на ровном
+  `#00ff00` и убрать хромакеем.
+- Иконка — 48–56% площади, без букв и цифр, читается в 96–128 px. Подписи движок не рисует (иконка самодостаточна).
+- Активное состояние **не генерировать заново**: сделать edit/вариацию из обычного файла тем же сидом/референсом —
+  геометрия, ободок, заклёпки и иконка должны совпасть пиксель в пиксель.
 
-```
-text, letters, words, numbers, watermark, logo, caption, typography, neon, cyberpunk, glossy plastic,
-glassmorphism, clean modern flat design, emoji, cartoon, cute, 3D render, photorealistic, white background,
-drop shadow outside the disc, perspective tilt, cropped edges, clutter, bright saturated colors, blurry
-```
-
-## 2. Параметры генерации
-
-- Формат: PNG с прозрачностью (если модель не умеет альфу — генерировать на ровном чёрном фоне
-  `isolated on solid pure black background`, потом вырезать по цвету/маске).
-- Размер: кнопки — **512×512** (в интерфейсе рисуются 56–150 px в 1080p, запас для даунскейла),
-  стик — **1024×1024** или 512×512. Квадрат 1:1.
-- Круг занимает 88–92% кадра, по краям прозрачный запас 4–6%, ничего не обрезано.
-- Один и тот же стиль/свет/толщина ободка у всех кнопок. Лучше всего: сгенерировать первую кнопку,
-  затем использовать её как **reference image / image prompt** для остальных (или один лист 4×2).
-- Иконка — без текста и букв (подписи движок рисует своим шрифтом поверх, если понадобится).
-- Проверять в уменьшении до 96–128 px: силуэт иконы должен читаться.
-
-## 3. Кнопки (7 основных)
-
-Шаблон промпта: `[СТИЛЬ] + [ОПИСАНИЕ КНОПКИ] + [ФОН]`.
-
-1. **ОГОНЬ** (`btn_fire.png`) — `three heavy artillery shells with a muzzle flash burst behind them,
-   bold engraved silhouette, slightly worn khaki paint`.
-2. **ГУДОК** (`btn_horn.png`) — `truck air horn / klaxon trumpet with three curved sound waves,
-   bold engraved silhouette, worn khaki paint`.
-3. **РУЧНИК** (`btn_handbrake.png`) — `handbrake lever with a round brake disc and a small padlock,
-   bold engraved silhouette, worn khaki paint` (можно дугу ручника + букву «P» не буквой, а знаком).
-4. **КАМЕРА** (`btn_camera.png`) — `vintage camera lens / viewfinder with an eye in the center and two small
-   arrows around, bold engraved silhouette, worn khaki paint`.
-5. **КУЗОВ** (`btn_inventory.png`) — `stacked wooden cargo crates with metal corners and a truck tarp roll,
-   bold engraved silhouette, worn khaki paint`.
-6. **КАРТА** (`btn_map.png`) — `folded worn paper map with a compass rose and a dotted route line,
-   bold engraved silhouette, worn khaki paint`.
-7. **МЕНЮ** (`btn_menu.png`) — `three thick riveted iron bars stacked vertically (hamburger menu),
-   bold engraved silhouette, worn khaki paint`.
-
-**Активное (нажатое) состояние** для каждой: тот же кадр/иконка, но `pressed state: the disc is slightly
-darker and recessed, inner shadow at the top-left, the engraved icon and the inner rim glow with warm
-amber-orange light (#ffb347), faint orange edge halo, same framing and silhouette as the normal state`.
-Файлы: `btn_fire_active.png`, `btn_horn_active.png`, `btn_handbrake_active.png`, `btn_camera_active.png`,
-`btn_inventory_active.png`, `btn_map_active.png`, `btn_menu_active.png`.
-(Либо генерировать активное состояние только как вариант свечения, наложив его в движке вторым слоем.)
-
-## 4. Стик (виртуальный джойстик)
-
-- **Основание** (`stick_base.png`, 1024×1024): `large round tank hatch / truck wheel hub: wide worn dark steel
-  ring with rusty-brass outer rim and 8 big rivets, inner area slightly recessed and darker, four small
-  engraved khaki chevrons at top/bottom/left/right pointing outward, center empty, top-left bevel highlight,
-  bottom-right shadow, isolated on transparent background`.
-- **Ручка** (`stick_knob.png`, 512×512): `round steel cap knob with knurled ribbed edge, worn olive paint,
-  brass rim, center engraved small four-point star / cross in khaki paint, top-left highlight, isolated on
-  transparent background`.
-- **Ручка активная** (`stick_knob_active.png`): `same knob, warm amber glow from the center cross and rim,
-  pressed lighting, isolated on transparent background`.
-
-### Вариант одним листом (4×2)
-
-Если модель умеет сетки спрайтов, можно получить весь набор одним кадром (одинаковый стиль и свет):
+## 3. Негативный промпт (в поле Negative / «чего избегать»)
 
 ```
-Game UI sprite sheet, 4 columns by 2 rows grid on a transparent background, 8 equal cells, each cell
-contains one round 512px button (the 8th cell is empty/transparent): row 1: (1) three artillery shells
-with muzzle flash, (2) truck air horn with sound waves, (3) handbrake lever with brake disc and padlock,
-(4) vintage camera lens with eye and arrows; row 2: (5) stacked wooden cargo crates, (6) folded worn map
-with compass rose, (7) three riveted iron menu bars, (8) empty. All buttons: dark gunmetal steel disc,
-thick worn rusty-brass beveled rim, rivets, engraved icons in worn mustard-khaki paint, chipped olive and
-rust paint, top-left bevel highlight, bottom-right inner shadow, Ex Machina / Hard Truck Apocalypse
-(2005) post-apocalyptic UI style, crisp 2D game sprites, centered, no text, no letters, no watermark.
+text, letters, words, digits, numbers, logo, watermark, caption, typography, neon, cyberpunk, steampunk gears, fantasy ornament, pirate coin, bright yellow gold, glitter, glossy plastic, glassmorphism, clean flat vector, emoji, cartoon, cute, 3D render, photorealistic, white background, opaque background, drop shadow outside the sprite, perspective, tilt, cropped edges, bright saturated colors, blurry, low contrast
 ```
 
-После генерации лист разрезать на 7 файлов `btn_*.png` (по 512×512).
+## 4. Готовые промпты: круглые кнопки (основные действия)
 
-## 5. Дополнительно (опционально, если захочется полный набор)
+Файлы: `btn_fire.png`, `btn_horn.png`, `btn_handbrake.png`, `btn_camera.png`, `btn_inventory.png`, `btn_map.png`,
+`btn_menu.png` (+ `_active.png` для нажатого состояния). В движке круглые спрайты рисуются как сейчас
+(`Layout::buttons`, квадратный спрайт вписан в квадрат радиуса).
 
-- **Пауза** (`btn_pause.png`): две вертикальные рифлёные стальные полосы.
-- **Фары** (`btn_lights.png`): фара-прожектор с тремя лучами.
-- **Перезарядка** (`btn_reload.png`): гильза и круговая стрелка.
-- **Прицел/обзор** (`btn_look.png`): перекрестие прицела с дугой.
-- **Сброс/выход из игры** — не нужен, есть кнопка МЕНЮ.
+### ОГОНЬ — круглая (`btn_fire.png`)
 
-## 6. Куда класть файлы (после генерации)
+```
+Ex Machina / Hard Truck Apocalypse (2005) post-apocalyptic truck HUD game interface sprite, 2D pre-rendered UI atlas art matching the attached HUD top-bar reference: blackened oily gunmetal and dark cold steel, chipped olive-drab and brown primer, worn bare-steel bevels, tarnished aged brass and olive-gold inlays, small flush rivets, riveted seams, multi-layer beveled metal frames, recessed dark pitted panel, fine scratches, rust and soot only in crevices, muted dirty industrial palette (dark iron #1b1a17, #2b2823, olive-brown #3d382f, #51493b, worn brass #8a7350, khaki-gold #c9b26a, patina #6f7a63, rust #8a4a2a), slightly embossed hand-painted 2005 PC game texture, crisp straight-on orthographic view, soft cool highlight from top-left, dark inner shadow at bottom-right, no modern gloss. perfectly circular HUD button occupying 92% of the canvas with a 4% transparent margin, layered dark-steel bezel like the round speedometer dial and minimap ring in the reference: thin worn-steel outer lip, blackened recessed ring with 8 small flush rivets, thin tarnished-brass inner lip, deep recessed face of dark pitted gunmetal with subtle grime, no thick fantasy coin rim, no ornate filigree. centered worn khaki-gold stencil-like pictogram with chipped paint and dark outline: three heavy artillery shells standing side by side in front of a sharp stylized muzzle-flash star burst, bold simple engraved silhouette. isolated on transparent background, centered, icon fills 52% of the face, bold readable silhouette at 96 px, no text, no letters, no numbers, no watermark.
+```
+
+### ГУДОК — круглая (`btn_horn.png`)
+
+```
+Ex Machina / Hard Truck Apocalypse (2005) post-apocalyptic truck HUD game interface sprite, 2D pre-rendered UI atlas art matching the attached HUD top-bar reference: blackened oily gunmetal and dark cold steel, chipped olive-drab and brown primer, worn bare-steel bevels, tarnished aged brass and olive-gold inlays, small flush rivets, riveted seams, multi-layer beveled metal frames, recessed dark pitted panel, fine scratches, rust and soot only in crevices, muted dirty industrial palette (dark iron #1b1a17, #2b2823, olive-brown #3d382f, #51493b, worn brass #8a7350, khaki-gold #c9b26a, patina #6f7a63, rust #8a4a2a), slightly embossed hand-painted 2005 PC game texture, crisp straight-on orthographic view, soft cool highlight from top-left, dark inner shadow at bottom-right, no modern gloss. perfectly circular HUD button occupying 92% of the canvas with a 4% transparent margin, layered dark-steel bezel like the round speedometer dial and minimap ring in the reference: thin worn-steel outer lip, blackened recessed ring with 8 small flush rivets, thin tarnished-brass inner lip, deep recessed face of dark pitted gunmetal with subtle grime, no thick fantasy coin rim, no ornate filigree. centered worn khaki-gold stencil-like pictogram with chipped paint and dark outline: classic truck air-horn klaxon trumpet in side view with three curved sound-wave arcs on the right, bold simple engraved silhouette. isolated on transparent background, centered, icon fills 52% of the face, bold readable silhouette at 96 px, no text, no letters, no numbers, no watermark.
+```
+
+### РУЧНИК — круглая (`btn_handbrake.png`)
+
+```
+Ex Machina / Hard Truck Apocalypse (2005) post-apocalyptic truck HUD game interface sprite, 2D pre-rendered UI atlas art matching the attached HUD top-bar reference: blackened oily gunmetal and dark cold steel, chipped olive-drab and brown primer, worn bare-steel bevels, tarnished aged brass and olive-gold inlays, small flush rivets, riveted seams, multi-layer beveled metal frames, recessed dark pitted panel, fine scratches, rust and soot only in crevices, muted dirty industrial palette (dark iron #1b1a17, #2b2823, olive-brown #3d382f, #51493b, worn brass #8a7350, khaki-gold #c9b26a, patina #6f7a63, rust #8a4a2a), slightly embossed hand-painted 2005 PC game texture, crisp straight-on orthographic view, soft cool highlight from top-left, dark inner shadow at bottom-right, no modern gloss. perfectly circular HUD button occupying 92% of the canvas with a 4% transparent margin, layered dark-steel bezel like the round speedometer dial and minimap ring in the reference: thin worn-steel outer lip, blackened recessed ring with 8 small flush rivets, thin tarnished-brass inner lip, deep recessed face of dark pitted gunmetal with subtle grime, no thick fantasy coin rim, no ornate filigree. centered worn khaki-gold stencil-like pictogram with chipped paint and dark outline: handbrake lever raised at an angle next to a round brake disc with caliper, bold simple engraved silhouette, no letters. isolated on transparent background, centered, icon fills 52% of the face, bold readable silhouette at 96 px, no text, no letters, no numbers, no watermark.
+```
+
+### КАМЕРА — круглая (`btn_camera.png`)
+
+```
+Ex Machina / Hard Truck Apocalypse (2005) post-apocalyptic truck HUD game interface sprite, 2D pre-rendered UI atlas art matching the attached HUD top-bar reference: blackened oily gunmetal and dark cold steel, chipped olive-drab and brown primer, worn bare-steel bevels, tarnished aged brass and olive-gold inlays, small flush rivets, riveted seams, multi-layer beveled metal frames, recessed dark pitted panel, fine scratches, rust and soot only in crevices, muted dirty industrial palette (dark iron #1b1a17, #2b2823, olive-brown #3d382f, #51493b, worn brass #8a7350, khaki-gold #c9b26a, patina #6f7a63, rust #8a4a2a), slightly embossed hand-painted 2005 PC game texture, crisp straight-on orthographic view, soft cool highlight from top-left, dark inner shadow at bottom-right, no modern gloss. perfectly circular HUD button occupying 92% of the canvas with a 4% transparent margin, layered dark-steel bezel like the round speedometer dial and minimap ring in the reference: thin worn-steel outer lip, blackened recessed ring with 8 small flush rivets, thin tarnished-brass inner lip, deep recessed face of dark pitted gunmetal with subtle grime, no thick fantasy coin rim, no ornate filigree. centered worn khaki-gold stencil-like pictogram with chipped paint and dark outline: vintage camera viewfinder lens with an eye-shaped aperture in the center and two curved rotation arrows around it, bold simple engraved silhouette. isolated on transparent background, centered, icon fills 52% of the face, bold readable silhouette at 96 px, no text, no letters, no numbers, no watermark.
+```
+
+### КУЗОВ — круглая (`btn_inventory.png`)
+
+```
+Ex Machina / Hard Truck Apocalypse (2005) post-apocalyptic truck HUD game interface sprite, 2D pre-rendered UI atlas art matching the attached HUD top-bar reference: blackened oily gunmetal and dark cold steel, chipped olive-drab and brown primer, worn bare-steel bevels, tarnished aged brass and olive-gold inlays, small flush rivets, riveted seams, multi-layer beveled metal frames, recessed dark pitted panel, fine scratches, rust and soot only in crevices, muted dirty industrial palette (dark iron #1b1a17, #2b2823, olive-brown #3d382f, #51493b, worn brass #8a7350, khaki-gold #c9b26a, patina #6f7a63, rust #8a4a2a), slightly embossed hand-painted 2005 PC game texture, crisp straight-on orthographic view, soft cool highlight from top-left, dark inner shadow at bottom-right, no modern gloss. perfectly circular HUD button occupying 92% of the canvas with a 4% transparent margin, layered dark-steel bezel like the round speedometer dial and minimap ring in the reference: thin worn-steel outer lip, blackened recessed ring with 8 small flush rivets, thin tarnished-brass inner lip, deep recessed face of dark pitted gunmetal with subtle grime, no thick fantasy coin rim, no ornate filigree. centered worn khaki-gold stencil-like pictogram with chipped paint and dark outline: three stacked wooden cargo crates reinforced with metal corners, two crates at the bottom and one on top, bold simple engraved silhouette. isolated on transparent background, centered, icon fills 52% of the face, bold readable silhouette at 96 px, no text, no letters, no numbers, no watermark.
+```
+
+### КАРТА — круглая (`btn_map.png`)
+
+```
+Ex Machina / Hard Truck Apocalypse (2005) post-apocalyptic truck HUD game interface sprite, 2D pre-rendered UI atlas art matching the attached HUD top-bar reference: blackened oily gunmetal and dark cold steel, chipped olive-drab and brown primer, worn bare-steel bevels, tarnished aged brass and olive-gold inlays, small flush rivets, riveted seams, multi-layer beveled metal frames, recessed dark pitted panel, fine scratches, rust and soot only in crevices, muted dirty industrial palette (dark iron #1b1a17, #2b2823, olive-brown #3d382f, #51493b, worn brass #8a7350, khaki-gold #c9b26a, patina #6f7a63, rust #8a4a2a), slightly embossed hand-painted 2005 PC game texture, crisp straight-on orthographic view, soft cool highlight from top-left, dark inner shadow at bottom-right, no modern gloss. perfectly circular HUD button occupying 92% of the canvas with a 4% transparent margin, layered dark-steel bezel like the round speedometer dial and minimap ring in the reference: thin worn-steel outer lip, blackened recessed ring with 8 small flush rivets, thin tarnished-brass inner lip, deep recessed face of dark pitted gunmetal with subtle grime, no thick fantasy coin rim, no ornate filigree. centered worn khaki-gold stencil-like pictogram with chipped paint and dark outline: folded worn paper map with a compass rose and a dashed route line ending in a cross mark, bold simple engraved silhouette. isolated on transparent background, centered, icon fills 52% of the face, bold readable silhouette at 96 px, no text, no letters, no numbers, no watermark.
+```
+
+### МЕНЮ — круглая (`btn_menu.png`)
+
+```
+Ex Machina / Hard Truck Apocalypse (2005) post-apocalyptic truck HUD game interface sprite, 2D pre-rendered UI atlas art matching the attached HUD top-bar reference: blackened oily gunmetal and dark cold steel, chipped olive-drab and brown primer, worn bare-steel bevels, tarnished aged brass and olive-gold inlays, small flush rivets, riveted seams, multi-layer beveled metal frames, recessed dark pitted panel, fine scratches, rust and soot only in crevices, muted dirty industrial palette (dark iron #1b1a17, #2b2823, olive-brown #3d382f, #51493b, worn brass #8a7350, khaki-gold #c9b26a, patina #6f7a63, rust #8a4a2a), slightly embossed hand-painted 2005 PC game texture, crisp straight-on orthographic view, soft cool highlight from top-left, dark inner shadow at bottom-right, no modern gloss. perfectly circular HUD button occupying 92% of the canvas with a 4% transparent margin, layered dark-steel bezel like the round speedometer dial and minimap ring in the reference: thin worn-steel outer lip, blackened recessed ring with 8 small flush rivets, thin tarnished-brass inner lip, deep recessed face of dark pitted gunmetal with subtle grime, no thick fantasy coin rim, no ornate filigree. centered worn khaki-gold stencil-like pictogram with chipped paint and dark outline: three thick horizontal riveted metal bars stacked vertically as a list menu icon, bold simple engraved silhouette. isolated on transparent background, centered, icon fills 52% of the face, bold readable silhouette at 96 px, no text, no letters, no numbers, no watermark.
+```
+
+## 5. Готовые промпты: квадратные кнопки (для верхнего бара)
+
+Квадратные плиты с боковыми монтажными ушками: поставленные вплотную в ряд, они читаются как одна продолженная
+панель верхнего бара. Базовые имена файлов — с суффиксом `_sq`; активные — `_sq_active.png`.
+Для верхнего бара в первую очередь нужны квадратные **КУЗОВ / КАРТА / МЕНЮ** (служебные), но готовы промпты на все
+семь — можно поставить в бар и действия (КАМЕРА/ГУДОК/РУЧНИК/ОГОНЬ) или сделать только один ряд.
+
+### КУЗОВ — квадратная (`btn_inventory_sq.png`)
+
+```
+Ex Machina / Hard Truck Apocalypse (2005) post-apocalyptic truck HUD game interface sprite, 2D pre-rendered UI atlas art matching the attached HUD top-bar reference: blackened oily gunmetal and dark cold steel, chipped olive-drab and brown primer, worn bare-steel bevels, tarnished aged brass and olive-gold inlays, small flush rivets, riveted seams, multi-layer beveled metal frames, recessed dark pitted panel, fine scratches, rust and soot only in crevices, muted dirty industrial palette (dark iron #1b1a17, #2b2823, olive-brown #3d382f, #51493b, worn brass #8a7350, khaki-gold #c9b26a, patina #6f7a63, rust #8a4a2a), slightly embossed hand-painted 2005 PC game texture, crisp straight-on orthographic view, soft cool highlight from top-left, dark inner shadow at bottom-right, no modern gloss. square HUD button plate with slightly rounded corners occupying 88% of the canvas with a 6% transparent margin, a modular piece designed to dock flush into the top HUD bar as in the reference: riveted dark gunmetal plate with beveled worn-steel edges, four flush corner screws, short flat horizontal mounting tabs on the left and right edges so neighbouring plates form one continuous bar, recessed blackened inner panel with pitted texture and grime, matching the central console panel of the reference HUD, no thick cartoon border. centered worn khaki-gold stencil-like pictogram with chipped paint and dark outline: three stacked wooden cargo crates reinforced with metal corners, two crates at the bottom and one on top, bold simple engraved silhouette. isolated on transparent background, centered, icon fills 52% of the face, bold readable silhouette at 96 px, no text, no letters, no numbers, no watermark.
+```
+
+### КАРТА — квадратная (`btn_map_sq.png`)
+
+```
+Ex Machina / Hard Truck Apocalypse (2005) post-apocalyptic truck HUD game interface sprite, 2D pre-rendered UI atlas art matching the attached HUD top-bar reference: blackened oily gunmetal and dark cold steel, chipped olive-drab and brown primer, worn bare-steel bevels, tarnished aged brass and olive-gold inlays, small flush rivets, riveted seams, multi-layer beveled metal frames, recessed dark pitted panel, fine scratches, rust and soot only in crevices, muted dirty industrial palette (dark iron #1b1a17, #2b2823, olive-brown #3d382f, #51493b, worn brass #8a7350, khaki-gold #c9b26a, patina #6f7a63, rust #8a4a2a), slightly embossed hand-painted 2005 PC game texture, crisp straight-on orthographic view, soft cool highlight from top-left, dark inner shadow at bottom-right, no modern gloss. square HUD button plate with slightly rounded corners occupying 88% of the canvas with a 6% transparent margin, a modular piece designed to dock flush into the top HUD bar as in the reference: riveted dark gunmetal plate with beveled worn-steel edges, four flush corner screws, short flat horizontal mounting tabs on the left and right edges so neighbouring plates form one continuous bar, recessed blackened inner panel with pitted texture and grime, matching the central console panel of the reference HUD, no thick cartoon border. centered worn khaki-gold stencil-like pictogram with chipped paint and dark outline: folded worn paper map with a compass rose and a dashed route line ending in a cross mark, bold simple engraved silhouette. isolated on transparent background, centered, icon fills 52% of the face, bold readable silhouette at 96 px, no text, no letters, no numbers, no watermark.
+```
+
+### МЕНЮ — квадратная (`btn_menu_sq.png`)
+
+```
+Ex Machina / Hard Truck Apocalypse (2005) post-apocalyptic truck HUD game interface sprite, 2D pre-rendered UI atlas art matching the attached HUD top-bar reference: blackened oily gunmetal and dark cold steel, chipped olive-drab and brown primer, worn bare-steel bevels, tarnished aged brass and olive-gold inlays, small flush rivets, riveted seams, multi-layer beveled metal frames, recessed dark pitted panel, fine scratches, rust and soot only in crevices, muted dirty industrial palette (dark iron #1b1a17, #2b2823, olive-brown #3d382f, #51493b, worn brass #8a7350, khaki-gold #c9b26a, patina #6f7a63, rust #8a4a2a), slightly embossed hand-painted 2005 PC game texture, crisp straight-on orthographic view, soft cool highlight from top-left, dark inner shadow at bottom-right, no modern gloss. square HUD button plate with slightly rounded corners occupying 88% of the canvas with a 6% transparent margin, a modular piece designed to dock flush into the top HUD bar as in the reference: riveted dark gunmetal plate with beveled worn-steel edges, four flush corner screws, short flat horizontal mounting tabs on the left and right edges so neighbouring plates form one continuous bar, recessed blackened inner panel with pitted texture and grime, matching the central console panel of the reference HUD, no thick cartoon border. centered worn khaki-gold stencil-like pictogram with chipped paint and dark outline: three thick horizontal riveted metal bars stacked vertically as a list menu icon, bold simple engraved silhouette. isolated on transparent background, centered, icon fills 52% of the face, bold readable silhouette at 96 px, no text, no letters, no numbers, no watermark.
+```
+
+### КАМЕРА — квадратная (`btn_camera_sq.png`)
+
+```
+Ex Machina / Hard Truck Apocalypse (2005) post-apocalyptic truck HUD game interface sprite, 2D pre-rendered UI atlas art matching the attached HUD top-bar reference: blackened oily gunmetal and dark cold steel, chipped olive-drab and brown primer, worn bare-steel bevels, tarnished aged brass and olive-gold inlays, small flush rivets, riveted seams, multi-layer beveled metal frames, recessed dark pitted panel, fine scratches, rust and soot only in crevices, muted dirty industrial palette (dark iron #1b1a17, #2b2823, olive-brown #3d382f, #51493b, worn brass #8a7350, khaki-gold #c9b26a, patina #6f7a63, rust #8a4a2a), slightly embossed hand-painted 2005 PC game texture, crisp straight-on orthographic view, soft cool highlight from top-left, dark inner shadow at bottom-right, no modern gloss. square HUD button plate with slightly rounded corners occupying 88% of the canvas with a 6% transparent margin, a modular piece designed to dock flush into the top HUD bar as in the reference: riveted dark gunmetal plate with beveled worn-steel edges, four flush corner screws, short flat horizontal mounting tabs on the left and right edges so neighbouring plates form one continuous bar, recessed blackened inner panel with pitted texture and grime, matching the central console panel of the reference HUD, no thick cartoon border. centered worn khaki-gold stencil-like pictogram with chipped paint and dark outline: vintage camera viewfinder lens with an eye-shaped aperture in the center and two curved rotation arrows around it, bold simple engraved silhouette. isolated on transparent background, centered, icon fills 52% of the face, bold readable silhouette at 96 px, no text, no letters, no numbers, no watermark.
+```
+
+### ГУДОК — квадратная (`btn_horn_sq.png`)
+
+```
+Ex Machina / Hard Truck Apocalypse (2005) post-apocalyptic truck HUD game interface sprite, 2D pre-rendered UI atlas art matching the attached HUD top-bar reference: blackened oily gunmetal and dark cold steel, chipped olive-drab and brown primer, worn bare-steel bevels, tarnished aged brass and olive-gold inlays, small flush rivets, riveted seams, multi-layer beveled metal frames, recessed dark pitted panel, fine scratches, rust and soot only in crevices, muted dirty industrial palette (dark iron #1b1a17, #2b2823, olive-brown #3d382f, #51493b, worn brass #8a7350, khaki-gold #c9b26a, patina #6f7a63, rust #8a4a2a), slightly embossed hand-painted 2005 PC game texture, crisp straight-on orthographic view, soft cool highlight from top-left, dark inner shadow at bottom-right, no modern gloss. square HUD button plate with slightly rounded corners occupying 88% of the canvas with a 6% transparent margin, a modular piece designed to dock flush into the top HUD bar as in the reference: riveted dark gunmetal plate with beveled worn-steel edges, four flush corner screws, short flat horizontal mounting tabs on the left and right edges so neighbouring plates form one continuous bar, recessed blackened inner panel with pitted texture and grime, matching the central console panel of the reference HUD, no thick cartoon border. centered worn khaki-gold stencil-like pictogram with chipped paint and dark outline: classic truck air-horn klaxon trumpet in side view with three curved sound-wave arcs on the right, bold simple engraved silhouette. isolated on transparent background, centered, icon fills 52% of the face, bold readable silhouette at 96 px, no text, no letters, no numbers, no watermark.
+```
+
+### РУЧНИК — квадратная (`btn_handbrake_sq.png`)
+
+```
+Ex Machina / Hard Truck Apocalypse (2005) post-apocalyptic truck HUD game interface sprite, 2D pre-rendered UI atlas art matching the attached HUD top-bar reference: blackened oily gunmetal and dark cold steel, chipped olive-drab and brown primer, worn bare-steel bevels, tarnished aged brass and olive-gold inlays, small flush rivets, riveted seams, multi-layer beveled metal frames, recessed dark pitted panel, fine scratches, rust and soot only in crevices, muted dirty industrial palette (dark iron #1b1a17, #2b2823, olive-brown #3d382f, #51493b, worn brass #8a7350, khaki-gold #c9b26a, patina #6f7a63, rust #8a4a2a), slightly embossed hand-painted 2005 PC game texture, crisp straight-on orthographic view, soft cool highlight from top-left, dark inner shadow at bottom-right, no modern gloss. square HUD button plate with slightly rounded corners occupying 88% of the canvas with a 6% transparent margin, a modular piece designed to dock flush into the top HUD bar as in the reference: riveted dark gunmetal plate with beveled worn-steel edges, four flush corner screws, short flat horizontal mounting tabs on the left and right edges so neighbouring plates form one continuous bar, recessed blackened inner panel with pitted texture and grime, matching the central console panel of the reference HUD, no thick cartoon border. centered worn khaki-gold stencil-like pictogram with chipped paint and dark outline: handbrake lever raised at an angle next to a round brake disc with caliper, bold simple engraved silhouette, no letters. isolated on transparent background, centered, icon fills 52% of the face, bold readable silhouette at 96 px, no text, no letters, no numbers, no watermark.
+```
+
+### ОГОНЬ — квадратная (`btn_fire_sq.png`)
+
+```
+Ex Machina / Hard Truck Apocalypse (2005) post-apocalyptic truck HUD game interface sprite, 2D pre-rendered UI atlas art matching the attached HUD top-bar reference: blackened oily gunmetal and dark cold steel, chipped olive-drab and brown primer, worn bare-steel bevels, tarnished aged brass and olive-gold inlays, small flush rivets, riveted seams, multi-layer beveled metal frames, recessed dark pitted panel, fine scratches, rust and soot only in crevices, muted dirty industrial palette (dark iron #1b1a17, #2b2823, olive-brown #3d382f, #51493b, worn brass #8a7350, khaki-gold #c9b26a, patina #6f7a63, rust #8a4a2a), slightly embossed hand-painted 2005 PC game texture, crisp straight-on orthographic view, soft cool highlight from top-left, dark inner shadow at bottom-right, no modern gloss. square HUD button plate with slightly rounded corners occupying 88% of the canvas with a 6% transparent margin, a modular piece designed to dock flush into the top HUD bar as in the reference: riveted dark gunmetal plate with beveled worn-steel edges, four flush corner screws, short flat horizontal mounting tabs on the left and right edges so neighbouring plates form one continuous bar, recessed blackened inner panel with pitted texture and grime, matching the central console panel of the reference HUD, no thick cartoon border. centered worn khaki-gold stencil-like pictogram with chipped paint and dark outline: three heavy artillery shells standing side by side in front of a sharp stylized muzzle-flash star burst, bold simple engraved silhouette. isolated on transparent background, centered, icon fills 52% of the face, bold readable silhouette at 96 px, no text, no letters, no numbers, no watermark.
+```
+
+## 6. Активное (нажатое) состояние — для любой кнопки
+
+Приложить сгенерированный обычный PNG как референс изображения (image edit / variation):
+
+```
+Image edit of the provided normal button image, keep the exact same silhouette, size, framing, rim, rivets and icon geometry pixel-aligned; pressed/active state of the same HUD button: the recessed face is slightly darker and sits deeper, crisp inner shadow at the top-left and a tiny highlight at the bottom-right, the engraved khaki-gold icon glows warm amber (#e0a63a) from within with a faint amber inner rim glow and one small lit amber indicator lamp on the bezel; the glow stays inside the outer bezel, same palette and top-left lighting as the reference HUD, no redraw, no added objects, no new details, no text.
+```
+
+Файлы: `<имя>_active.png` рядом с обычным (`btn_fire_active.png`, `btn_inventory_sq_active.png`, …).
+Если генератор не умеет edit по картинке — сгенерировать обычный и активный одним вызовом (два кадра рядом нельзя,
+лучше сначала обычный, потом «тот же спрайт, только…» по референсу); в крайнем случае активный можно получить в
+движке наложением янтарного свечения, но отдельный PNG предпочтительнее.
+
+## 7. Стик (виртуальный джойстик) в том же стиле — опционально
+
+- **Основание** (`stick_base.png`, 1024×1024): круглый узел как большой прибор/люк: широкое кольцо из тёмной
+  потёртой стали с оливковой краской и латунной внутренней губой, 8 заклёпок, внутри утопленная чернёная
+  поверхность, четыре коротких клиновидных насечки-указателя сверху/снизу/слева/справа, без текста, прозрачный фон.
+- **Ручка** (`stick_knob.png`, 512×512): круглая рифлёная крышка-колесо, оливковая потёртая краска, латунный ободок,
+  в центре хаки-золотая четырёхлучевая звезда, прозрачный фон.
+- **Ручка активная** (`stick_knob_active.png`): та же ручка, звезда и внутренний ободок светятся янтарным `#e0a63a`.
+
+## 8. Опционально: плита-док верхнего бара
+
+Если хочется, чтобы квадратные кнопки вставали в готовое гнездо верхнего бара, можно сгенерировать одну
+горизонтальную плиту-держатель (потом режется/растягивается под 3 кнопки):
+
+```
+Ex Machina / Hard Truck Apocalypse (2005) post-apocalyptic truck HUD game interface plate, 2D pre-rendered UI atlas
+art matching the attached HUD top-bar reference: horizontal riveted blackened-steel docking strip with three equal
+recessed square sockets in a row, each socket slightly smaller than a square HUD button plate, beveled worn-steel
+edges, flush rivets and short mounting ears on both ends, chipped olive-drab paint, tarnished brass trim, soot and
+rust in crevices, muted dirty palette (#1b1a17, #3d382f, #8a7350, #c9b26a), soft top-left highlight, bottom-right
+shadow, straight-on orthographic view, isolated on transparent background, no buttons inside sockets, no icons, no
+text, no letters, no numbers, no watermark.
+```
+
+## 9. Куда класть файлы и как встраиваем
 
 ```
 assets/ui/touch/
-  btn_fire.png, btn_fire_active.png
+  btn_fire.png, btn_fire_active.png                 # круглые (v2)
   btn_horn.png, btn_horn_active.png
   btn_handbrake.png, btn_handbrake_active.png
   btn_camera.png, btn_camera_active.png
   btn_inventory.png, btn_inventory_active.png
   btn_map.png, btn_map_active.png
   btn_menu.png, btn_menu_active.png
+  btn_inventory_sq.png, btn_inventory_sq_active.png # квадратные для верхнего бара (v2)
+  btn_map_sq.png, btn_map_sq_active.png
+  btn_menu_sq.png, btn_menu_sq_active.png
+  btn_fire_sq.png, btn_fire_sq_active.png           # опционально — квадратные на все действия
+  btn_horn_sq.png, btn_horn_sq_active.png
+  btn_handbrake_sq.png, btn_handbrake_sq_active.png
+  btn_camera_sq.png, btn_camera_sq_active.png
   stick_base.png, stick_knob.png, stick_knob_active.png
 ```
 
-Движок (`src/touch.rs`) подхватит их через `include_bytes!` → `formats::dds::Texture::from_rgba` →
-`render::ui::register_memory_texture("mem:touch/…")`; пока файлов нет — остаются процедурные кружки.
-Размер кнопки в интерфейсе — как сейчас (`Layout::buttons`, радиус `h*0.038…0.075`), подпись
-(ОГОНЬ/ГУДОК/…) рисуется поверх/под кнопкой шрифтом движка либо убирается, если иконка читается сама.
+`build.rs` сам встраивает все `assets/ui/touch/*.png` в бинарник, `src/touch.rs` ищет спрайты по именам
+(`button.sprite()` + `_active`). После генерации:
 
-## 7. Быстрый чек-лист приёмки
+1. Положить PNG с точными именами в `assets/ui/touch/` (лишние старые файлы можно оставить — движок берёт по имени).
+2. В `Touch::draw` для квадратных кнопок рисовать квадратную плиту вместо круга (`Layout::new` уже даёт центр и
+   радиус; для квадрата полуразмер = радиус; подобрать `radius * 1.10`, чтобы плита совпала по высоте с баром).
+3. Раскладка под верхний бар (`Layout::new`): служебные КУЗОВ/КАРТА/МЕНЮ — квадратные плиты вплотную друг к другу в
+   ряд у левого края верхнего бара (сразу под/рядом с миникартой, как маленькие кнопки в референсе, высота ~104–120 px
+   при 1080p); действия — круглые, как приборы (ОГОНЬ ~200 px, КАМЕРА/РУЧНИК/ГУДОК ~128 px), визуально в той же
+   латунно-стальной оправе; при желании ряд действий тоже можно вынести в верхний бар.
+4. Обновить `docs/ui/TOUCH_UI_PROMPTS.md` (этот файл) отметкой, какие файлы сгенерированы, и `TASKS.md`.
 
-- [ ] 7 кнопок + 7 активных + стик (3 файла), PNG с альфой, квадратные.
-- [ ] Круг по центру, поля 4–6%, край не обрезан.
-- [ ] Один стиль: свет сверху-слева, одинаковая толщина ободка и палитра.
-- [ ] Нет текста/букв/водяных знаков.
-- [ ] В 96 px силуэт каждой иконки читается; активное состояние заметно отличается свечением.
+## 10. Чек-лист приёмки
+
+- [ ] Стиль 1:1 с HUD: тёмное железо + оливковая краска + латунь/хаки-гравировка, без яркого золота и «пиратских
+      монет», без неона и пластика.
+- [ ] Круглые — как спидометр/миникарта (тонкий стальной обод, 8 заклёпок, утопленное тёмное поле); квадратные — как
+      центральная панель (фаска, 4 винта, монтажные ушки по бокам, утопленное поле).
+- [ ] 512×512, прозрачный фон, поля 4–6%, ничего не обрезано.
+- [ ] Иконка читается в 96–128 px, без букв/цифр/текста/водяных знаков.
+- [ ] Активные состояния совпадают с обычными по геометрии, отличаются только утопленностью и янтарным свечением
+      внутри ободка.
+- [ ] Все кнопки собраны с одним светом (сверху-слева) и одной толщиной ободка.
