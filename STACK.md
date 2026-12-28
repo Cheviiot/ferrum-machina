@@ -26,7 +26,7 @@
 | Звук | `cpal 0.15` (ALSA / WASAPI / CoreAudio / AAudio через `oboe`) + `lewton` (Vorbis) | ALSA | WASAPI | CoreAudio | AAudio/Oboe |
 | Шрифты | `fontdb` (системные шрифты) + `ab_glyph`; на Linux сначала `fc-match` | да | да | да | `/system/fonts` (Roboto/Noto) + алиасы |
 | Ввод | `winit` клавиатура/мышь; на Android/тачскринах — `src/touch.rs` (касание → мышь в меню; стик и кнопки в езде) | да | да | да | да (тач) |
-| Графика кнопок тача | свои спрайты `assets/ui/touch/*.png` (17 PNG, сгенерированы встроенным `image_gen` Codex по `docs/ui/TOUCH_UI_PROMPTS.md`): `build.rs` встраивает их (`TOUCH_ASSETS`), `src/touch.rs` рисует кнопки/стик и активные состояния; без файлов — процедурные кружки | да | да | да | да |
+| Графика кнопок тача | свои спрайты `assets/ui/touch/*.png` (23 PNG v2: 7 круглых кнопок + 7 активных, 3 квадратных плиты верхнего бара + 3 активных, стик 3; сгенерированы встроенным `image_gen` Codex по HUD-референсу и `docs/ui/TOUCH_UI_PROMPTS.md`): `build.rs` встраивает их (`TOUCH_ASSETS`), `src/touch.rs` рисует кнопки/стик и активные состояния; без файлов — процедурные кружки | да | да | да | да |
 | Буфер обмена | `arboard 3` (десктоп), JNI `ClipboardManager` (Android) | X11/XWayland | Win32 | AppKit | JNI `ClipboardManager` |
 | Шейдеры данных игры (DX9) | MojoShader (C, `cc` везде) + `naga`; `.fx` — `libvkd3d-shader` через `dlopen` | `.so.1` | `vkd3d-shader.dll` | `.dylib` | `libvkd3d-shader.so` в APK (опц.) |
 | Блум | свой `ps_1_1`-ассемблер + MojoShader/Naga | да | да | да | да |

@@ -2,8 +2,9 @@
 //! органы управления. Состояния игры меняются штатными импульсами (`Impulses::set_impulse`), поэтому
 //! сохраняются все механики оригинала (ручник, гул, переключение камеры, двери/кузов, карта, меню).
 //!
-//! Экранные кнопки рисуются белыми текстурами из памяти (`mem:touch/...`) и спрайтами интерфейса,
-//! поэтому видят их только `Renderer::ui` и снимки (`--shot` с эмуляцией касаний).
+//! Экранные кнопки рисуются спрайтами из памяти (`mem:touch/...`, PNG из `assets/ui/touch/` — в стиле
+//! атласов HUD: круглые как приборы, квадратные плиты верхнего бара), поэтому видят их только `Renderer::ui`
+//! и снимки (`--shot` с эмуляцией касаний).
 
 use crate::input::Impulses;
 use crate::ui::text;
@@ -79,6 +80,12 @@ pub enum Button {
 impl Button {
     pub const ALL: [Button; 7] = [Button::Fire, Button::Horn, Button::Handbrake, Button::Camera, Button::Inventory, Button::Map, Button::Menu];
 
+    /// Служебная кнопка — квадратная плита (`*_sq.png`) для ряда в верхнем баре HUD; остальные — круглые
+    /// приборы, как спидометр/миникарта.
+    pub fn square(self) -> bool {
+        matches!(self, Button::Inventory | Button::Map | Button::Menu)
+    }
+
     /// Имя спрайта в `assets/ui/touch/` (без расширения) и его активного варианта.
     pub fn sprite(self) -> &'static str {
         match self {
@@ -86,9 +93,9 @@ impl Button {
             Button::Horn => "btn_horn",
             Button::Handbrake => "btn_handbrake",
             Button::Camera => "btn_camera",
-            Button::Inventory => "btn_inventory",
-            Button::Map => "btn_map",
-            Button::Menu => "btn_menu",
+            Button::Inventory => "btn_inventory_sq",
+            Button::Map => "btn_map_sq",
+            Button::Menu => "btn_menu_sq",
         }
     }
 
@@ -149,10 +156,13 @@ impl Layout {
         let arc = height * 0.215;
         let small = height * 0.054;
         let mut buttons = Vec::new();
-        // Служебные — ровным рядком слева под миникартой (справа сверху их перекрывал спидометр HUD).
-        // Размер — не меньше ~116 px в 1080p: удобная цель для пальца.
+        // Служебные — квадратные плиты плотным рядком в правом крыле верхнего бара (между центральной
+        // панелью и спидометром), почти под самой верхней кромкой: продолжают HUD, а не висят отдельно.
+        // Ширина ряда — доля ширины экрана, поэтому на 16:9 и на вытянутых 20:9 плиты одинаково вписываются
+        // в свободное крыло бара; зазор между плитами — доли процента ширины (ушки почти смыкаются).
+        let utility = width * 0.0178;
         for (i, button) in [Button::Inventory, Button::Map, Button::Menu].into_iter().enumerate() {
-            buttons.push((button, (height * (0.06 + 0.118 * i as f32), height * 0.225), height * 0.048));
+            buttons.push((button, (width * (0.79 + 0.04 * i as f32), height * 0.055), utility));
         }
         for (button, deg) in [(Button::Camera, 183.0f32), (Button::Handbrake, 222.0), (Button::Horn, 261.0)] {
             let a = deg.to_radians();
@@ -179,7 +189,18 @@ impl Layout {
     }
 
     pub fn button_at(&self, p: (f32, f32)) -> Option<Button> {
-        self.buttons.iter().find(|(_, c, r)| dist2(p, *c) <= (r * 1.3).powi(2)).map(|(b, _, _)| *b)
+        self.buttons
+            .iter()
+            .find(|(b, c, r)| {
+                if b.square() {
+                    // Квадратная плита: попадание по её квадрату (ушки ряда не перекрывают соседнюю кнопку).
+                    let half = r * 1.12;
+                    (p.0 - c.0).abs() <= half && (p.1 - c.1).abs() <= half
+                } else {
+                    dist2(p, *c) <= (r * 1.3).powi(2)
+                }
+            })
+            .map(|(b, _, _)| *b)
     }
 }
 
@@ -494,6 +515,27 @@ mod tests {
                 assert!(dist2(*c, *c2).sqrt() > r * 1.12 + r2 * 1.12, "кнопки {b:?} и {b2:?} перекрываются");
             }
             assert!(c.0 - r * 1.12 >= 0.0 && c.0 + r * 1.12 <= l.width && c.1 - r * 1.12 >= 0.0 && c.1 + r * 1.12 <= l.height, "кнопка {b:?} за краем экрана");
+        }
+    }
+
+    #[test]
+    fn utility_buttons_are_square_plates_in_top_bar() {
+        for (space, screen) in [((1024.0, 768.0), (1920.0, 1080.0)), ((1920.0, 1080.0), (2772.0, 1280.0))] {
+            let l = Layout::new(space, screen);
+            let mut xs = Vec::new();
+            for b in [Button::Inventory, Button::Map, Button::Menu] {
+                assert!(b.square() && b.sprite().ends_with("_sq"));
+                let &(_, c, r) = l.buttons.iter().find(|(btn, _, _)| *btn == b).unwrap();
+                // Плиты почти у верхней кромки, в правой части верхнего бара (перед спидометром), плотным рядом.
+                assert!(c.1 < l.height * 0.12 && c.0 > l.width * 0.72 && c.0 < l.width * 0.95, "{b:?}: {c:?}");
+                assert!(c.1 - r * 1.12 >= 0.0, "{b:?} обрезана сверху: {c:?}");
+                let half = r * 1.12;
+                assert_eq!(l.button_at((c.0 - half + 1.0, c.1 + half - 1.0)), Some(b));
+                // Ниже/выше квадрата плиты попадания нет (ушко ряда не расширяет цель далеко за плиту).
+                assert_eq!(l.button_at((c.0, c.1 + half + 2.0)), None);
+                xs.push(c.0);
+            }
+            assert!(xs.windows(2).all(|w| w[0] < w[1] && w[1] - w[0] <= l.width * 0.041), "не плотный ряд: {xs:?}");
         }
     }
 
