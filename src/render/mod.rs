@@ -797,6 +797,66 @@ pub struct Stats {
     pub failed_models: Vec<String>,
 }
 
+/// Повторно используемая часть рендера: при смене карты (`Renderer::for_level`) переносится в новый рендер,
+/// если от неё не зависит карта. На время сборки нового значения `None` (обычный доступ — через `Deref`).
+pub(crate) struct Reusable<T>(Option<T>);
+
+impl<T> Default for Reusable<T> {
+    fn default() -> Self {
+        Self(None)
+    }
+}
+
+impl<T> Reusable<T> {
+    fn new(value: T) -> Self {
+        Self(Some(value))
+    }
+    fn take(&mut self) -> Option<T> {
+        self.0.take()
+    }
+}
+
+impl<T> std::ops::Deref for Reusable<T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        self.0.as_ref().expect("повторно используемая часть рендера")
+    }
+}
+
+impl<T> std::ops::DerefMut for Reusable<T> {
+    fn deref_mut(&mut self) -> &mut T {
+        self.0.as_mut().expect("повторно используемая часть рендера")
+    }
+}
+
+/// Что переносится из старого рендера в новый при смене карты (`Renderer::for_level`): кэши подвижных моделей
+/// (частицы, машины, их текстуры в привязках) и `ParticlePass` с уже загруженными текстурами частиц.
+#[derive(Default)]
+struct RendererCarry {
+    has_prev: bool,
+    logos: Option<std::sync::Arc<gam::Model>>,
+    belong_logos: HashMap<i32, usize>,
+    dynamic_cache: HashMap<ModelKey, (Vec<MeshGpu>, Vec<MaterialGpu>, f32, std::sync::Arc<gam::Model>)>,
+    dynamic_parts: HashMap<String, DynamicParts>,
+    logo_materials: HashMap<usize, MaterialGpu>,
+    particle_pass: Option<particles::ParticlePass>,
+    ui: Option<ui::UiPass>,
+    ssr: Option<ssr::SsrPass>,
+    ao: Option<ao::AoPass>,
+    froxel: Option<froxel::Froxel>,
+    vclouds: Option<vclouds::VClouds>,
+    god_rays: Option<godrays::GodRays>,
+    contour: Option<contour::ContourPass>,
+    post_pass: Option<post::PostPass>,
+    film: Option<film::FilmPass>,
+    grade: Option<grade::GradePass>,
+    env_cube: Option<envcube::EnvCube>,
+    water_reflection: Option<planar::Planar>,
+    refraction: Option<refraction::Refraction>,
+    shadow_pipes: Option<ShadowPipelines>,
+    scene_pipes: Option<ScenePipelines>,
+}
+
 pub struct Renderer {
     grass_press: grasspress::Press,
     /// Части подготовки кадра на процессоре, мс с начала работы: см. `RENDER_NAMES`.
@@ -859,22 +919,19 @@ pub struct Renderer {
     vehicle_sky_buffer: wgpu::Buffer,
     globals_bind: wgpu::BindGroup,
     sun_dir: Vec3,
-    shadow_pipeline: wgpu::RenderPipeline,
+    shadow_pipes: Reusable<ShadowPipelines>,
     /// Тени тонких моделей (провода) в каскады солнца: каждая грань раздвинута на полтекселя (`vs_thin`).
-    shadow_thin_pipeline: wgpu::RenderPipeline,
     /// Тени непрозрачных мешей в каскады солнца — только глубина (№146).
-    shadow_depth_pipeline: wgpu::RenderPipeline,
     /// Слои карты теней и привязки с матрицей каскада.
     shadow_layers: Vec<wgpu::TextureView>,
     cascade_buffer: wgpu::Buffer,
     cascade_params: Vec<f32>,
     cascade_stride: usize,
     cascade_binds: Vec<wgpu::BindGroup>,
-    sky_pipeline: wgpu::RenderPipeline,
-    stars_pipeline: wgpu::RenderPipeline,
     /// Купол неба: облака, звёзды (если есть текстура), сетка и её сторона.
     sky: Option<(wgpu::BindGroup, wgpu::Buffer, wgpu::Buffer, u32)>,
     stars: Option<wgpu::BindGroup>,
+    scene_pipes: Reusable<ScenePipelines>,
     /// Облака сейчас — прежние для плавной смены времени суток.
     clouds_view: Option<wgpu::TextureView>,
     /// Карты плотности облаков для теней от облаков (`cloudshadow.rs`): нынешняя и прежняя (плавная смена времени
@@ -891,7 +948,7 @@ pub struct Renderer {
     stars_view: Option<wgpu::TextureView>,
     /// Объёмные облака (№226, `vclouds.rs`): проход, включены ли сейчас (карты облаков — их), пути текстур неба
     /// (нынешняя и прежняя в плавной смене — для пересчёта карт при смене режима) и их цвет неба и толщина слоя.
-    vclouds: vclouds::VClouds,
+    vclouds: Reusable<vclouds::VClouds>,
     cloud_placement: Option<CloudPlacement>,
     /// Цвета неба и солнца без вспышки молнии (`Look::calm`) — для карты объёмных облаков.
     calm_light: (Vec3, Vec3),
@@ -915,7 +972,6 @@ pub struct Renderer {
     /// Туман без погоды (начало, конец) и есть ли тени.
     fog_base: (f32, f32),
     shadows_on: bool,
-    terrain_pipeline: wgpu::RenderPipeline,
     terrain_bind: wgpu::BindGroup,
     /// Из чего собрана `terrain_bind` (индекс клеток, массив тайлов, высоты) — для смены фильтрации.
     terrain_views: [wgpu::TextureView; 3],
@@ -925,11 +981,6 @@ pub struct Renderer {
     terrain_indices: wgpu::Buffer,
     /// Блоки индексов рельефа для отсечения (`terrain_mesh`).
     terrain_chunks: Vec<Chunk>,
-    model_pipeline: wgpu::RenderPipeline,
-    model_pipeline_two_sided: wgpu::RenderPipeline,
-    opaque_model: Option<wgpu::RenderPipeline>,
-    foliage_model: Option<wgpu::RenderPipeline>,
-    grass_pipeline: wgpu::RenderPipeline,
     models: Vec<ModelGpu>,
     /// Модель, скин и конфигурация каждой статики.
     static_keys: Vec<ModelKey>,
@@ -974,16 +1025,14 @@ pub struct Renderer {
     clamp_sampler: wgpu::Sampler,
     textures: TextureCache,
     grass: Vec<ModelGpu>,
-    road_pipeline: wgpu::RenderPipeline,
-    road_underlay_pipeline: wgpu::RenderPipeline,
     roads: Vec<BatchGpu>,
     cliffs: Vec<BatchGpu>,
     /// Единичная матрица для геометрии, которая уже стоит в мировых координатах.
     identity: wgpu::Buffer,
     water: water::WaterPass,
-    water_reflection: planar::Planar,
+    water_reflection: Reusable<planar::Planar>,
     /// Куб окружения динамических отражений (№208).
-    env_cube: envcube::EnvCube,
+    env_cube: Reusable<envcube::EnvCube>,
     /// Сцена для трассировки отражений (№209) — у устройства, которое умеет лучи.
     ray: Option<raytrace::RayTrace>,
     /// Откуда снимать куб окружения и чья машина в него не идёт (`set_env_probe`).
@@ -993,8 +1042,7 @@ pub struct Renderer {
     /// Включены варианты конвейеров с трассировкой отражений.
     rt_reflections: bool,
     /// Кадр и глубина под улучшенной водой (`refraction.rs`).
-    refraction: refraction::Refraction,
-    tracer_pipeline: wgpu::RenderPipeline,
+    refraction: Reusable<refraction::Refraction>,
     tracer_buffer: wgpu::Buffer,
     /// Отрезки трассеров на этот кадр.
     tracers: Vec<(Vec3, Vec3)>,
@@ -1009,10 +1057,10 @@ pub struct Renderer {
     airflow: crate::weather::Airflow,
     pub stats: Stats,
     /// Интерфейс поверх кадра.
-    pub ui: ui::UiPass,
+    pub ui: Reusable<ui::UiPass>,
     /// Частицы эффектов (`ParticlesServer`), их проход и подвижные модели частиц (`ModelPS`) по модели.
     pub particles: crate::particles::Particles,
-    particle_pass: particles::ParticlePass,
+    particle_pass: Reusable<particles::ParticlePass>,
     particle_models: HashMap<String, Vec<usize>>,
     /// Эффекты, прикреплённые к подвижной модели в своей точке (`AddChild` узла заготовки): номер узла и место.
     attached: HashMap<usize, Vec<(u64, Mat4)>>,
@@ -1021,28 +1069,28 @@ pub struct Renderer {
     pub post: crate::posteffects::PostEffects,
     pub shake: crate::camerashake::Shake,
     post_frame: crate::posteffects::Frame,
-    post_pass: post::PostPass,
+    post_pass: Reusable<post::PostPass>,
     motion_blur: Option<motion_blur::MotionBlur>,
     pub driving_velocity: Vec3,
-    film: film::FilmPass,
+    film: Reusable<film::FilmPass>,
     /// Опции графики (`graphics.rs`): окно ставит их каждый кадр из настроек. Яркость — проход `grade`.
     pub graphics: crate::graphics::Graphics,
-    grade: grade::GradePass,
+    grade: Reusable<grade::GradePass>,
     /// История SSR (опция «Отражения»): кадр и глубина для лучей следующего кадра, и камера, которой она снята.
-    ssr: ssr::SsrPass,
+    ssr: Reusable<ssr::SsrPass>,
     /// Затенение окружения моделей (№307).
-    ao: ao::AoPass,
+    ao: Reusable<ao::AoPass>,
     ssr_camera: Option<(Mat4, Vec3, Vec3)>,
     /// Сумеречные лучи (опция «Сумеречные лучи»): марш по каскадам теней в половину кадра и сложение с кадром.
-    god_rays: godrays::GodRays,
+    god_rays: Reusable<godrays::GodRays>,
     /// Сетка воздуха тумана «Объёмный+» (№210) и часы её шума (часы погоды, `Look::water_seconds`).
-    froxel: froxel::Froxel,
+    froxel: Reusable<froxel::Froxel>,
     /// Тени рельефа под текущее солнце (№233): текстура горизонта, привязка 21 группы 0.
     terrain_shadow: terrainshadow::TerrainShadow,
     fog_seconds: f32,
     town_fog: town_fog::TownFog,
     /// Обводка цели: проход и узлы кадра по ячейкам (`contour::SLOTS`).
-    contour: contour::ContourPass,
+    contour: Reusable<contour::ContourPass>,
     contours: Vec<(usize, Vec<ContourNode>)>,
     /// Что было видно в последнем кадре (`SgNode::m_frameVisible`): боковые грани пирамиды камеры, камера, взгляд и
     /// глубина тумана. До первого кадра — ничего.
@@ -1521,6 +1569,12 @@ const SKY_LAYOUT: wgpu::VertexBufferLayout = wgpu::VertexBufferLayout {
 
 /// Конвейеры прохода сцены: их число выборок — опция «Сглаживание», при её смене они собираются заново
 /// (`Renderer::set_samples`).
+struct ShadowPipelines {
+    pipeline: wgpu::RenderPipeline,
+    thin: wgpu::RenderPipeline,
+    depth: wgpu::RenderPipeline,
+}
+
 struct ScenePipelines {
     sky: wgpu::RenderPipeline,
     stars: wgpu::RenderPipeline,
@@ -1840,6 +1894,11 @@ impl Renderer {
     }
     #[allow(clippy::too_many_arguments)]
     pub fn new(device: wgpu::Device, queue: wgpu::Queue, format: wgpu::TextureFormat, (width, height): (u32, u32), game: &Game, level: &Level, fog: (f32, f32), graphics: crate::graphics::Graphics) -> Result<Self> {
+        Self::new_inner(device, queue, format, (width, height), game, level, fog, graphics, RendererCarry::default())
+    }
+
+    fn new_inner(device: wgpu::Device, queue: wgpu::Queue, format: wgpu::TextureFormat, (width, height): (u32, u32), game: &Game, level: &Level, fog: (f32, f32), graphics: crate::graphics::Graphics, carry: RendererCarry) -> Result<Self> {
+        let RendererCarry { has_prev, logos: carried_logos, belong_logos: carried_belong, dynamic_cache, dynamic_parts, logo_materials, particle_pass: mut carried_particle, ui: mut carried_ui, ssr: mut carried_ssr, ao: mut carried_ao, froxel: mut carried_froxel, vclouds: mut carried_vclouds, god_rays: mut carried_godrays, contour: mut carried_contour, post_pass: mut carried_post, film: mut carried_film, grade: mut carried_grade, env_cube: mut carried_envcube, water_reflection: mut carried_planar, refraction: mut carried_refraction, shadow_pipes: mut carried_shadow, scene_pipes: mut carried_scene } = carry;
         let shadow_size = std::env::var("EXM_SUN_SHADOW_SIZE").ok().and_then(|s| s.parse::<u32>().ok())
             .filter(|&n| matches!(n, 512 | 1024 | 1536 | 2048)).unwrap_or(SHADOW_SIZE);
         let grass_density = std::env::var("EXM_GRASS_DENSITY").ok().and_then(|s| s.parse::<u32>().ok())
@@ -2092,30 +2151,36 @@ impl Renderer {
         // Независимые проходы, конвейеры, текстуры ландшафта и логотипы — параллельно: на Android это ~2,2 с работы
         // одного потока в первой загрузке (создание шейдерных модулей/конвейеров и декодирование текстур), но задачи
         // друг от друга не зависят. Задач больше, чем ядер: тяжёлые (SSR, тени, сцена, частицы, вода) не ждут друг друга.
-        let (ssr, ao, froxel, vclouds, god_rays, contour, mut light_pass, post_pass, film, grade, ui, terrain_shadow, water_reflection, water, refraction, env_cube, (shadow_pipeline, shadow_thin_pipeline, shadow_depth_pipeline), ScenePipelines { sky: sky_pipeline, stars: stars_pipeline, terrain: terrain_pipeline, model: model_pipeline, model_two_sided: model_pipeline_two_sided, opaque_model, foliage_model, grass: grass_pipeline, road: road_pipeline, road_underlay: road_underlay_pipeline, tracer: tracer_pipeline }, mut particle_pass, tile_index, heights, terrain_vertices, terrain_indices, terrain_chunks, puddle_basins, tile_array, ray, missing_tex, logos, belong_logos, grass_kinds) = std::thread::scope(|scope| {
-            let h_ssr = scope.spawn(|| (ssr::SsrPass::new(&device, samples), ao::AoPass::new(&device, samples)));
+        let (ssr, ao, froxel, vclouds, god_rays, contour, mut light_pass, post_pass, film, grade, ui, terrain_shadow, water_reflection, water, refraction, env_cube, shadow_pipes, scene_pipes, mut particle_pass, tile_index, heights, terrain_vertices, terrain_indices, terrain_chunks, puddle_basins, tile_array, ray, missing_tex, logos, belong_logos, grass_kinds) = std::thread::scope(|scope| {
+            let h_ssr = scope.spawn(|| (
+                carried_ssr.take().unwrap_or_else(|| ssr::SsrPass::new(&device, samples)),
+                carried_ao.take().unwrap_or_else(|| ao::AoPass::new(&device, samples)),
+            ));
             let h_skyfx = scope.spawn(|| (
-                froxel::Froxel::new(&device, &globals_layout),
-                vclouds::VClouds::new(&device, &queue, &globals_layout),
-                godrays::GodRays::new(&device, SCENE_FORMAT, &globals_layout, samples),
-                contour::ContourPass::new(&device, SCENE_FORMAT, &globals_layout, &MODEL_BUFFERS, (width, height), samples),
+                carried_froxel.take().unwrap_or_else(|| froxel::Froxel::new(&device, &globals_layout)),
+                carried_vclouds.take().unwrap_or_else(|| vclouds::VClouds::new(&device, &queue, &globals_layout)),
+                carried_godrays.take().unwrap_or_else(|| godrays::GodRays::new(&device, SCENE_FORMAT, &globals_layout, samples)),
+                carried_contour.take().unwrap_or_else(|| contour::ContourPass::new(&device, SCENE_FORMAT, &globals_layout, &MODEL_BUFFERS, (width, height), samples)),
             ));
             let h_light = scope.spawn(|| (
                 lights::LightPass::new(&device, &queue, game, Some(&map_dir), &cascade_layout),
-                post::PostPass::new(&device, SCENE_FORMAT, width, height, game),
-                film::FilmPass::new(&device, &queue, SCENE_FORMAT, &game.root, width, height),
-                grade::GradePass::new(&device, format, width, height),
-                ui::UiPass::new(&device, &queue, format),
+                carried_post.take().unwrap_or_else(|| post::PostPass::new(&device, SCENE_FORMAT, width, height, game)),
+                carried_film.take().unwrap_or_else(|| film::FilmPass::new(&device, &queue, SCENE_FORMAT, &game.root, width, height)),
+                carried_grade.take().unwrap_or_else(|| grade::GradePass::new(&device, format, width, height)),
+                carried_ui.take().unwrap_or_else(|| ui::UiPass::new(&device, &queue, format)),
                 terrainshadow::TerrainShadow::new(&device, &queue, level),
             ));
             let h_water = scope.spawn(|| {
-                let refraction = refraction::Refraction::new(&device, samples);
-                let planar = planar::Planar::new(&device, format, &scene_layouts);
+                let refraction = carried_refraction.take().unwrap_or_else(|| refraction::Refraction::new(&device, samples));
+                let planar = carried_planar.take().unwrap_or_else(|| planar::Planar::new(&device, format, &scene_layouts));
                 let water = water::WaterPass::new(&device, &queue, SCENE_FORMAT, &globals_layout, (samples, rt_reflections), game, level, &planar.view, &refraction);
                 (planar, water, refraction)
             });
-            let h_envcube = scope.spawn(|| envcube::EnvCube::new(&device, format, &scene_layouts));
+            let h_envcube = scope.spawn(|| carried_envcube.take().unwrap_or_else(|| envcube::EnvCube::new(&device, format, &scene_layouts)));
             let h_shadow = scope.spawn(|| {
+                if let Some(p) = carried_shadow.take() {
+                    return p;
+                }
                 let module = crate::render::cached_shader_module(&device, format!("{}\n{}", crate::render::wgsl::GRASSPRESS, crate::render::wgsl::SHADOW));
                 let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                     label: Some("shadow"),
@@ -2163,10 +2228,10 @@ impl Renderer {
                     multiview: None,
                     cache: None,
                 });
-                (pipeline("shadow", "vs_mat"), pipeline("shadow thin", "vs_thin"), depth)
+                ShadowPipelines { pipeline: pipeline("shadow", "vs_mat"), thin: pipeline("shadow thin", "vs_thin"), depth }
             });
-            let h_scene = scope.spawn(|| scene_pipelines(&device, SCENE_FORMAT, samples, &scene_layouts, rt_reflections));
-            let h_particles = scope.spawn(|| particles::ParticlePass::new(&device, &queue, SCENE_FORMAT, &globals_layout, samples));
+            let h_scene = scope.spawn(|| carried_scene.take().unwrap_or_else(|| scene_pipelines(&device, SCENE_FORMAT, samples, &scene_layouts, rt_reflections)));
+            let h_particles = scope.spawn(|| carried_particle.take().unwrap_or_else(|| particles::ParticlePass::new(&device, &queue, SCENE_FORMAT, &globals_layout, samples)));
             let h_terrain_a = scope.spawn(|| {
                 let tile_index = tile_index_texture(&device, &queue, level);
                 let heights = height_texture(&device, &queue, level);
@@ -2179,7 +2244,7 @@ impl Renderer {
                 let tile_array = tile_array_texture(&device, &queue, game, level, &mut missing);
                 (puddle_basins, tile_array, missing)
             });
-            let h_logos = scope.spawn(|| {
+            let h_logos = (!has_prev).then(|| scope.spawn(|| {
                 // Логотипы группировок (`MeshMaterialManager::Init`): модель скинов-логотипов и группировка → логотип.
                 let logos = gam::Model::load(&game.root.join("data/models/Logos/Logos.gam")).ok().map(std::sync::Arc::new);
                 let belong_path = game.config_str("pathToBelongsToLogos").unwrap_or("data\\models\\BelongsToLogos.xml").replace('\\', "/");
@@ -2187,7 +2252,7 @@ impl Renderer {
                     .map(|doc| doc.children_named("Belong").filter_map(|b| Some((b.attr("id")?.trim().parse().ok()?, b.attr("logo")?.trim().parse().ok()?))).collect())
                     .unwrap_or_default();
                 (logos, belong_logos)
-            });
+            }));
             let h_grass = scope.spawn(|| grass::load(game, &level.grass, &level.terrain, &level.roads));
             let (ssr, ao) = join_thread(h_ssr, "SSR и AO");
             let (froxel, vclouds, god_rays, contour) = join_thread(h_skyfx, "неба и эффектов");
@@ -2199,12 +2264,14 @@ impl Renderer {
             let particle_pass = join_thread(h_particles, "частиц");
             let (tile_index, heights, terrain_vertices, terrain_indices, terrain_chunks) = join_thread(h_terrain_a, "ландшафта");
             let (puddle_basins, tile_array, missing_tex) = join_thread(h_terrain_b, "текстур ландшафта");
-            let (logos, belong_logos) = join_thread(h_logos, "логотипов");
+            let (logos, belong_logos) = match (h_logos, has_prev) {
+                (Some(h), _) => join_thread(h, "логотипов"),
+                (None, true) => (carried_logos, carried_belong),
+                (None, false) => (None, HashMap::new()),
+            };
             let grass_kinds = join_thread(h_grass, "травы");
             let ray = rt_supported.then(|| raytrace::RayTrace::new(&device, &queue, [tile_index.clone(), tile_array.clone()]));
-            let ScenePipelines { sky: sky_pipeline, stars: stars_pipeline, terrain: terrain_pipeline, model: model_pipeline, model_two_sided: model_pipeline_two_sided, opaque_model, foliage_model, grass: grass_pipeline, road: road_pipeline, road_underlay: road_underlay_pipeline, tracer: tracer_pipeline } = scene;
-            let (shadow_pipeline, shadow_thin_pipeline, shadow_depth_pipeline) = shadow;
-            (ssr, ao, froxel, vclouds, god_rays, contour, light_pass, post_pass, film, grade, ui, terrain_shadow, water_reflection, water, refraction, env_cube, (shadow_pipeline, shadow_thin_pipeline, shadow_depth_pipeline), ScenePipelines { sky: sky_pipeline, stars: stars_pipeline, terrain: terrain_pipeline, model: model_pipeline, model_two_sided: model_pipeline_two_sided, opaque_model, foliage_model, grass: grass_pipeline, road: road_pipeline, road_underlay: road_underlay_pipeline, tracer: tracer_pipeline }, particle_pass, tile_index, heights, terrain_vertices, terrain_indices, terrain_chunks, puddle_basins, tile_array, ray, missing_tex, logos, belong_logos, grass_kinds)
+            (ssr, ao, froxel, vclouds, god_rays, contour, light_pass, post_pass, film, grade, ui, terrain_shadow, water_reflection, water, refraction, env_cube, shadow, scene, particle_pass, tile_index, heights, terrain_vertices, terrain_indices, terrain_chunks, puddle_basins, tile_array, ray, missing_tex, logos, belong_logos, grass_kinds)
         });
         let mut missing_tex = missing_tex;
         stats.missing_textures.append(&mut missing_tex);
@@ -2556,18 +2623,15 @@ impl Renderer {
             vehicle_sky_buffer,
             globals_bind,
             sun_dir: light.sun_dir,
-            shadow_pipeline,
-            shadow_thin_pipeline,
-            shadow_depth_pipeline,
+            shadow_pipes: Reusable::new(shadow_pipes),
             shadow_layers,
             cascade_buffer,
             cascade_params,
             cascade_stride: cascade_stride / std::mem::size_of::<f32>(),
             cascade_binds,
-            sky_pipeline,
-            stars_pipeline,
             sky,
             stars: None,
+            scene_pipes: Reusable::new(scene_pipes),
             clouds_prev_view: clouds_view.clone(),
             clouds_view,
             cloud_maps,
@@ -2575,7 +2639,7 @@ impl Renderer {
             weather_tex: Default::default(),
             stars_path: None,
             stars_view: None,
-            vclouds,
+            vclouds: Reusable::new(vclouds),
             cloud_placement: None,
             calm_light: (light.sky, light.diffuse),
             cloud_paths,
@@ -2594,18 +2658,12 @@ impl Renderer {
             shadow_sampler,
             fog_base: fog,
             shadows_on: true,
-            terrain_pipeline,
             terrain_bind,
             terrain_views: [tile_index.clone(), tile_array.clone(), heights.clone()],
             filtering,
             terrain_vertices,
             terrain_indices,
             terrain_chunks,
-            model_pipeline,
-            model_pipeline_two_sided,
-            opaque_model,
-            foliage_model,
-            grass_pipeline,
             models,
             placement_slots,
             static_keys,
@@ -2619,11 +2677,11 @@ impl Renderer {
             next_effect: 1,
             effect_events: Vec::new(),
             collect_effects: false,
-            dynamic_cache: HashMap::new(),
-            dynamic_parts: HashMap::new(),
+            dynamic_cache,
+            dynamic_parts,
             logos,
             belong_logos,
-            logo_materials: HashMap::new(),
+            logo_materials,
             dynamic_logo: HashMap::new(),
             dynamic_dents: HashMap::new(),
             dynamic_free: HashMap::new(),
@@ -2637,12 +2695,9 @@ impl Renderer {
                 grass_models
             },
             grass_press,
-            road_pipeline,
-            road_underlay_pipeline,
             roads: road_batches,
             cliffs: cliff_batches,
             identity,
-            tracer_pipeline,
             tracer_buffer,
             tracers: Vec::new(),
             wheel_traces: Default::default(),
@@ -2652,15 +2707,15 @@ impl Renderer {
             wind_dust: wind_dust::Dust::new(&level.tiles),
             airflow: Default::default(),
             water,
-            water_reflection,
-            env_cube,
+            water_reflection: Reusable::new(water_reflection),
+            env_cube: Reusable::new(env_cube),
             ray,
             env_probe: None,
             rays_player: None,
             rt_reflections,
-            refraction,
+            refraction: Reusable::new(refraction),
             stats,
-            ui,
+            ui: Reusable::new(ui),
             particles: {
                 crate::loading::put(0, "Loading+ParticlesServer");
                 let mut p = crate::particles::Particles::new(game, Some(&game.root.join("data/maps").join(&level.name)), Some(crate::particles::Ground::new(level)));
@@ -2670,27 +2725,27 @@ impl Renderer {
                 }
                 p
             },
-            particle_pass,
+            particle_pass: Reusable::new(particle_pass),
             particle_models: HashMap::new(),
             attached: HashMap::new(),
             post: crate::posteffects::PostEffects::load(&game.root),
             shake: crate::camerashake::Shake::load(game),
             post_frame: Default::default(),
-            post_pass,
+            post_pass: Reusable::new(post_pass),
             motion_blur: None,
             driving_velocity: Vec3::ZERO,
-            film,
+            film: Reusable::new(film),
             graphics,
-            grade,
-            ssr,
-            ao,
+            grade: Reusable::new(grade),
+            ssr: Reusable::new(ssr),
+            ao: Reusable::new(ao),
             ssr_camera: None,
-            god_rays,
-            froxel,
+            god_rays: Reusable::new(god_rays),
+            froxel: Reusable::new(froxel),
             terrain_shadow,
             fog_seconds: 0.0,
             town_fog: town_fog::TownFog::default(),
-            contour,
+            contour: Reusable::new(contour),
             contours: Vec::new(),
             last_view: None,
             last_camera: None,
@@ -3069,7 +3124,8 @@ impl Renderer {
                     view_formats: &[],
                 });
                 let resolve = resolve.create_view(&Default::default());
-                self.ui.gpu.insert(v.key.clone(), self.ui.bind_view(&self.device, &resolve));
+                let bind = self.ui.bind_view(&self.device, &resolve);
+                self.ui.gpu.insert(v.key.clone(), bind);
                 let globals = self.device.create_buffer(&wgpu::BufferDescriptor {
                     label: Some("model wnd globals"),
                     size: std::mem::size_of::<Globals>() as u64,
@@ -3266,7 +3322,7 @@ impl Renderer {
             });
             pass.set_bind_group(0, bind, &[]);
             for two_sided in [false, true] {
-                pass.set_pipeline(if two_sided { &self.model_pipeline_two_sided } else { &self.model_pipeline });
+                pass.set_pipeline(if two_sided { &self.scene_pipes.model_two_sided } else { &self.scene_pipes.model });
                 for item in &p.items {
                     let Some((shared, materials, _, model)) = self.dynamic_cache.get(&item.key) else { continue };
                     let meshes = item.own.as_ref().unwrap_or(shared);
@@ -3283,7 +3339,7 @@ impl Renderer {
                         }
                         if let Some(game) = material.game.as_ref().filter(|game| game.ready(mesh)) {
                             if game.draw(&mut pass, &self.device, SCENE_FORMAT, self.samples, mesh, std::iter::once(item.world), &p.game_globals) {
-                                pass.set_pipeline(if two_sided { &self.model_pipeline_two_sided } else { &self.model_pipeline });
+                                pass.set_pipeline(if two_sided { &self.scene_pipes.model_two_sided } else { &self.scene_pipes.model });
                                 pass.set_bind_group(0, bind, &[]);
                                 pass.set_vertex_buffer(1, item.instances.slice(..));
                                 continue;
@@ -4517,11 +4573,33 @@ impl Renderer {
         // Текстуры интерфейса (меню, HUD, подсказки) не зависят от карты: переносим старый `UiPass` с готовым
         // кэшем в новый `Renderer` (устройство то же). Иначе каждая загрузка карты/сейва заново читает и грузит
         // ~0,9 с текстур интерфейса на Android. Взамен оставляем в старом пустой `UiPass`.
-        let placeholder = ui::UiPass::new(&self.device, &self.queue, self.format);
-        let old_ui = std::mem::replace(&mut self.ui, placeholder);
-        let mut r = Renderer::new(self.device.clone(), self.queue.clone(), self.format, self.size, game, level, fog, self.graphics)?;
-        let fresh = std::mem::replace(&mut r.ui, old_ui);
-        drop(fresh);
+        // Всё, что не зависит от карты (интерфейс, проходы, конвейеры, кэши подвижных моделей и частиц), переносим в
+        // новый рендер: на Android это ~0,3–0,5 с создания проходов и загрузки тех же ресурсов на каждой карте.
+        let carry = RendererCarry {
+            has_prev: true,
+            logos: self.logos.take(),
+            belong_logos: std::mem::take(&mut self.belong_logos),
+            dynamic_cache: std::mem::take(&mut self.dynamic_cache),
+            dynamic_parts: std::mem::take(&mut self.dynamic_parts),
+            logo_materials: std::mem::take(&mut self.logo_materials),
+            particle_pass: self.particle_pass.take(),
+            ui: self.ui.take(),
+            ssr: self.ssr.take(),
+            ao: self.ao.take(),
+            froxel: self.froxel.take(),
+            vclouds: self.vclouds.take(),
+            god_rays: self.god_rays.take(),
+            contour: self.contour.take(),
+            post_pass: self.post_pass.take(),
+            film: self.film.take(),
+            grade: self.grade.take(),
+            env_cube: self.env_cube.take(),
+            water_reflection: self.water_reflection.take(),
+            refraction: self.refraction.take(),
+            shadow_pipes: self.shadow_pipes.take(),
+            scene_pipes: self.scene_pipes.take(),
+        };
+        let mut r = Renderer::new_inner(self.device.clone(), self.queue.clone(), self.format, self.size, game, level, fog, self.graphics, carry)?;
         r.collect_effects = self.collect_effects;
         Ok(r)
     }
@@ -4653,21 +4731,16 @@ impl Renderer {
         self.depth = attachment(device, DEPTH_FORMAT, width, height, samples);
         self.color = (samples > 1).then(|| attachment(device, SCENE_FORMAT, width, height, samples));
         let p = scene_pipelines(device, SCENE_FORMAT, samples, &SceneLayouts { globals: &self.globals_layout, sky: &self.sky_layout, terrain: &self.terrain_layout, material: &self.material_layout }, self.rt_reflections);
-        (self.sky_pipeline, self.stars_pipeline, self.terrain_pipeline) = (p.sky, p.stars, p.terrain);
-        (self.model_pipeline, self.model_pipeline_two_sided) = (p.model, p.model_two_sided);
-        self.opaque_model = p.opaque_model;
-        self.foliage_model = p.foliage_model;
-        self.grass_pipeline = p.grass;
-        (self.road_pipeline, self.road_underlay_pipeline, self.tracer_pipeline) = (p.road, p.road_underlay, p.tracer);
+        self.scene_pipes = Reusable::new(p);
         self.particle_pass.set_samples(device, SCENE_FORMAT, &self.globals_layout, samples);
         self.particle_pass.bind_depth(device, &self.depth);
         self.water.set_samples(device, SCENE_FORMAT, &self.globals_layout, samples, self.rt_reflections);
-        self.contour = contour::ContourPass::new(device, SCENE_FORMAT, &self.globals_layout, &MODEL_BUFFERS, self.size, samples);
-        self.ssr = ssr::SsrPass::new(device, samples);
+        *self.contour = contour::ContourPass::new(device, SCENE_FORMAT, &self.globals_layout, &MODEL_BUFFERS, self.size, samples);
+        *self.ssr = ssr::SsrPass::new(device, samples);
         self.ssr_camera = None;
-        self.ao = ao::AoPass::new(device, samples);
-        self.god_rays = godrays::GodRays::new(device, SCENE_FORMAT, &self.globals_layout, samples);
-        self.refraction = refraction::Refraction::new(device, samples);
+        *self.ao = ao::AoPass::new(device, samples);
+        *self.god_rays = godrays::GodRays::new(device, SCENE_FORMAT, &self.globals_layout, samples);
+        *self.refraction = refraction::Refraction::new(device, samples);
         self.water.rebind(device, &self.water_reflection.view, &self.refraction);
         self.rebuild_globals_bind();
         // Окна с моделями уже поставлены на этот кадр (`set_model_views`) — их цели меняются на месте.
@@ -5259,7 +5332,7 @@ impl Renderer {
             models: &self.models,
             dynamic: &self.dynamic,
             world: &self.dynamic_world,
-            pipelines: [&self.shadow_depth_pipeline, &self.shadow_pipeline, &self.shadow_thin_pipeline],
+            pipelines: [&self.shadow_pipes.depth, &self.shadow_pipes.pipeline, &self.shadow_pipes.thin],
             cliffs: &self.cliffs,
             identity: &self.identity,
         };
@@ -5286,7 +5359,7 @@ impl Renderer {
         lap(6, &mut self.prof);
         if !light_views.is_empty() {
             let terrain = (&self.terrain_vertices, &self.terrain_indices, self.terrain_chunks.as_slice());
-            self.lights.draw_shadows(&mut encoder, &self.queue, &self.shadow_pipeline, &self.models, &self.grass, &self.dynamic, &self.dynamic_group, &light_views, camera.pos, grass_far, terrain);
+            self.lights.draw_shadows(&mut encoder, &self.queue, &self.shadow_pipes.pipeline, &self.models, &self.grass, &self.dynamic, &self.dynamic_group, &light_views, camera.pos, grass_far, terrain);
             if let Some(t) = self.gpu_timer.as_mut() { t.mark(&mut encoder, "тени источников света"); }
         }
         lap(7, &mut self.prof);
@@ -5452,12 +5525,12 @@ impl Renderer {
                         occlusion_query_set: None,
                     });
                 }
-                let two_sided = if gi == 2 { &self.grass_pipeline } else { &self.model_pipeline_two_sided };
-                let pipelines = [&self.model_pipeline, two_sided];
+                let two_sided = if gi == 2 { &self.scene_pipes.grass } else { &self.scene_pipes.model_two_sided };
+                let pipelines = [&self.scene_pipes.model, two_sided];
                 let split_static = gi == 0 && self.static_profile.is_some();
                 let label = if split_static { "статика: непрозрачная" } else { label };
-                let opaque = self.opaque_model.as_ref().filter(|_| gi != 2);
-                let foliage = self.foliage_model.as_ref().filter(|_| gi == 0);
+                let opaque = self.scene_pipes.opaque_model.as_ref().filter(|_| gi != 2);
+                let foliage = self.scene_pipes.foliage_model.as_ref().filter(|_| gi == 0);
                 let bundle = if gi == 2 && ordered {
                     self.scene_bundles[gi].prepare(&self.device, label, target, &self.globals_bind, self.grass_order.commands(pipelines, &self.grass, dense_end))
                 } else {
@@ -5500,7 +5573,7 @@ impl Renderer {
             // пиксели, которые они закрыли (ранний тест глубины). Непрозрачное с тестом глубины от порядка не зависит.
             let ground_ranges = chunk_ranges(&self.terrain_chunks, &planes, Some((camera.pos, camera.forward(), far)));
             let ground = std::iter::once(bundle::Cmd {
-                pipeline: &self.terrain_pipeline,
+                pipeline: &self.scene_pipes.terrain,
                 material: &self.terrain_bind,
                 vertices: &self.terrain_vertices,
                 indices: &self.terrain_indices,
@@ -5527,13 +5600,13 @@ impl Renderer {
             // листвы) — фон, на который небо ложилось и раньше. До подложки дорог, полотна, воды, частиц — всего, что
             // глубину не пишет: они должны лечь поверх неба, как прежде. Обрывы ниже непрозрачны и пишут глубину.
             if let Some((bind, vertices, indices, count)) = &self.sky {
-                pass.set_pipeline(&self.sky_pipeline);
+                pass.set_pipeline(&self.scene_pipes.sky);
                 pass.set_bind_group(1, bind, &[]);
                 pass.set_vertex_buffer(0, vertices.slice(..));
                 pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint16);
                 pass.draw_indexed(0..*count, 0, 0..1);
                 if let (true, Some(stars)) = (self.show_stars, &self.stars) {
-                    pass.set_pipeline(&self.stars_pipeline);
+                    pass.set_pipeline(&self.scene_pipes.stars);
                     pass.set_bind_group(1, stars, &[]);
                     pass.draw_indexed(0..*count, 0, 0..1);
                 }
@@ -5546,7 +5619,7 @@ impl Renderer {
             // Обрывы — непрозрачные, полотно дорог — поверх ландшафта со смешиванием.
             pass.set_vertex_buffer(1, self.identity.slice(..));
             // Под полотном дорог земля рисуется заново — с тенью, лежащей на дороге.
-            pass.set_pipeline(&self.road_underlay_pipeline);
+            pass.set_pipeline(&self.scene_pipes.road_underlay);
             pass.set_bind_group(1, &self.terrain_bind, &[]);
             for batch in &self.roads {
                 pass.set_bind_group(2, &batch.bind_group.group, &[]);
@@ -5557,7 +5630,7 @@ impl Renderer {
             if let Some(t) = self.gpu_timer.as_mut() {
                 t.mark_pass(&mut pass, "подложка дорог");
             }
-            for (pipeline, batches) in [(&self.model_pipeline, &self.cliffs), (&self.road_pipeline, &self.roads)] {
+            for (pipeline, batches) in [(&self.scene_pipes.model, &self.cliffs), (&self.scene_pipes.road, &self.roads)] {
                 pass.set_pipeline(pipeline);
                 for batch in batches {
                     pass.set_bind_group(1, &batch.bind_group.group, &[]);
@@ -5648,7 +5721,7 @@ impl Renderer {
                 pass.set_bind_group(0, &self.globals_bind, &[]);
             }
             if !tracer_vertices.is_empty() {
-                pass.set_pipeline(&self.tracer_pipeline);
+                pass.set_pipeline(&self.scene_pipes.tracer);
                 pass.set_vertex_buffer(0, self.tracer_buffer.slice(..));
                 pass.draw(0..tracer_vertices.len() as u32, 0..1);
             }
