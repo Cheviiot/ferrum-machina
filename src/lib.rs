@@ -3897,7 +3897,7 @@ fn ui_sprites(menu: &ui::menu::Menu, hud: Option<&ui::hud::Hud>, drive: Option<&
 }
 
 /// Карта главного меню (`mainMenuLevelName`: `data\\maps\\mainmenu.ssl`).
-fn main_menu_level(game: &Game) -> String {
+pub(crate) fn main_menu_level(game: &Game) -> String {
     let path = game.config_str("mainMenuLevelName").unwrap_or("data\\maps\\mainmenu.ssl");
     let file = path.rsplit(['\\', '/']).next().unwrap_or(path);
     file.rsplit_once('.').map_or(file, |(n, _)| n).to_string()
@@ -3922,8 +3922,9 @@ fn preload_interface(game: &Game, renderer: &mut Renderer, menu: Option<&ui::men
             let sh = script.shared.borrow();
             sh.levels.info(&sh.world.level_name).and_then(|level| level.image0.clone())
         });
-        let icons = hud.ui.icons.values().flatten().flatten().cloned();
-        renderer.ui.preload(device, queue, &hud.ui, hud.ui.texture_paths(game).chain(icons).chain(chart));
+        // Иконки (378 файлов, ~41 МБ в HD) не грузим синхронно: их читает фоновый загрузчик при первом показе
+        // (файлы уже прогреты `perf::warm`), а критические текстуры окон HUD грузим сразу.
+        renderer.ui.preload(device, queue, &hud.ui, hud.ui.texture_paths(game).chain(chart));
     }
     // Отправить копирование текстур на GPU, пока на экране ещё заставка.
     queue.submit([]);

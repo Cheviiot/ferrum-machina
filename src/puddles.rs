@@ -28,7 +28,7 @@ const FULL: f32 = 0.55;
 /// свой `type` тайла, неизвестный — трава. Вода стоит на земле и камне (`GROUND_GENERAL`, `ROCK_GENERAL`: грунт, бетон,
 /// асфальт), траву и песок она пропитывает.
 pub fn water_tiles(game: &Game, level: &Level) -> Vec<bool> {
-    let Ok(doc) = crate::formats::xml::load(&game.root.join("data/tiles/TilesProps.xml")) else { return vec![false; level.tiles.palette.len()] };
+    let Ok(doc) = crate::formats::xml::load_shared(&game.root.join("data/tiles/TilesProps.xml")) else { return vec![false; level.tiles.palette.len()] };
     let tiles = doc.child("tiles");
     level
         .tiles
@@ -212,6 +212,69 @@ pub struct Field {
     water: Vec<bool>,
 }
 
+/// Грунт по узлам сетки высот для шейдера луж (`Field::soil_map` без расчёта остальных слоёв): строки считаются
+/// параллельно — 262 тысячи узлов r1m1 с шумом и выборкой тайлов стоили ~0,1 с на эмуляторе.
+pub fn soil_texture(game: &Game, level: &Level) -> Vec<u8> {
+    let n = level.terrain.n;
+    let side = level.tiles.side;
+    if side == 0 {
+        return vec![0; n * n];
+    }
+    let cells = &level.tiles.cells;
+    let water = water_tiles(game, level);
+    let map_rows = |start: usize, end: usize| -> Vec<u8> {
+        let mut out = Vec::with_capacity((end - start) * n);
+        for r in start..end {
+            for c in 0..n {
+                out.push((soil_at(side, cells, &water, c as f32 * CELL, r as f32 * CELL) * 255.0).round() as u8);
+            }
+        }
+        out
+    };
+    parallel_rows(n, map_rows)
+}
+
+fn parallel_rows(n: usize, f: impl Fn(usize, usize) -> Vec<u8> + Sync) -> Vec<u8> {
+    let threads = std::thread::available_parallelism().map_or(1, |k| k.get()).clamp(1, 8).min(n.max(1));
+    if threads <= 1 || n < 64 {
+        return f(0, n);
+    }
+    let chunk = n.div_ceil(threads);
+    let f = &f;
+    std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..threads)
+            .map(|t| {
+                let (a, b) = (t * chunk, ((t + 1) * chunk).min(n));
+                scope.spawn(move || if a < b { f(a, b) } else { Vec::new() })
+            })
+            .collect();
+        let mut out = Vec::with_capacity(n * n);
+        for h in handles {
+            out.extend(h.join().unwrap_or_default());
+        }
+        out
+    })
+}
+
+fn soil_at(side: usize, cells: &[u8], water: &[bool], x: f32, z: f32) -> f32 {
+    if side == 0 {
+        return 0.0;
+    }
+    let (wx, wz) = (x / 12.0, z / 12.0);
+    let (x, z) = (x + (value(wx + 31.7, wz + 3.9) * 2.0 - 1.0) * SOIL_WARP, z + (value(wx + 5.3, wz + 47.1) * 2.0 - 1.0) * SOIL_WARP);
+    let (px, pz) = (x / TILE - 0.5, z / TILE - 0.5);
+    let (bx, bz) = (px.floor(), pz.floor());
+    let (fx, fz) = (px - bx, pz - bz);
+    let last = side as i64 - 1;
+    let at = |dx: i64, dz: i64| {
+        let (cx, cz) = ((bx as i64 + dx).clamp(0, last) as usize, (bz as i64 + dz).clamp(0, last) as usize);
+        let layer = cells[cz * side + cx] as usize;
+        water.get(layer).copied().unwrap_or(false) as u8 as f32
+    };
+    let top = at(0, 0) + (at(1, 0) - at(0, 0)) * fx;
+    top + (at(0, 1) + (at(1, 1) - at(0, 1)) * fx - top) * fz
+}
+
 impl Field {
     pub fn new(game: &Game, level: &Level) -> Field {
         Field {
@@ -255,28 +318,23 @@ impl Field {
 
     /// Грунт по узлам сетки высот 0…255 — для травы (`puddle_grass` шейдера): `a` слоя 0 текстуры луж.
     pub fn soil_map(&self) -> Vec<u8> {
-        (0..self.n * self.n).map(|i| (self.soil((i % self.n) as f32 * CELL, (i / self.n) as f32 * CELL) * 255.0).round() as u8).collect()
+        let n = self.n;
+        let map_rows = |start: usize, end: usize| -> Vec<u8> {
+            let mut out = Vec::with_capacity((end - start) * n);
+            for r in start..end {
+                for c in 0..n {
+                    out.push((self.soil(c as f32 * CELL, r as f32 * CELL) * 255.0).round() as u8);
+                }
+            }
+            out
+        };
+        parallel_rows(n, map_rows)
     }
 
     /// Держит ли грунт воду (`puddle_soil` шейдера): по четырём соседним клеткам тайлов с весами их рисунка, точка
     /// сдвинута плавным шумом (`puddle_soil_warp`).
     fn soil(&self, x: f32, z: f32) -> f32 {
-        if self.side == 0 {
-            return 0.0;
-        }
-        let (wx, wz) = (x / 12.0, z / 12.0);
-        let (x, z) = (x + (value(wx + 31.7, wz + 3.9) * 2.0 - 1.0) * SOIL_WARP, z + (value(wx + 5.3, wz + 47.1) * 2.0 - 1.0) * SOIL_WARP);
-        let (px, pz) = (x / TILE - 0.5, z / TILE - 0.5);
-        let (bx, bz) = (px.floor(), pz.floor());
-        let (fx, fz) = (px - bx, pz - bz);
-        let last = self.side as i64 - 1;
-        let at = |dx: i64, dz: i64| {
-            let (cx, cz) = ((bx as i64 + dx).clamp(0, last) as usize, (bz as i64 + dz).clamp(0, last) as usize);
-            let layer = self.cells[cz * self.side + cx] as usize;
-            self.water.get(layer).copied().unwrap_or(false) as u8 as f32
-        };
-        let top = at(0, 0) + (at(1, 0) - at(0, 0)) * fx;
-        top + (at(0, 1) + (at(1, 1) - at(0, 1)) * fx - top) * fz
+        soil_at(self.side, &self.cells, &self.water, x, z)
     }
 
     /// Доля лужи в точке (`puddle_area` шейдера): `wet` — мокрость погоды, `road` — полотно дороги: на нём — только

@@ -190,18 +190,25 @@ impl Texture {
     /// сам формат BC1 не означает ни непрозрачность, ни наличие прозрачных пикселей (#46).
     pub fn has_alpha(&self) -> bool {
         match self.format {
-            Format::Bc1 => self.mips[0].chunks_exact(8).enumerate().any(|(i, block)| {
-                let c0 = u16::from_le_bytes([block[0], block[1]]);
-                let c1 = u16::from_le_bytes([block[2], block[3]]);
-                if c0 > c1 { return false; }
-                let indices = u32::from_le_bytes(block[4..8].try_into().unwrap());
+            Format::Bc1 => {
                 let columns = self.width.div_ceil(4) as usize;
-                (0..16).any(|k| {
-                    i % columns * 4 + k % 4 < self.width as usize
-                        && i / columns * 4 + k / 4 < self.height as usize
-                        && (indices >> (2 * k)) & 3 == 3
+                let full = self.width % 4 == 0 && self.height % 4 == 0;
+                self.mips[0].chunks_exact(8).enumerate().any(|(i, block)| {
+                    let c0 = u16::from_le_bytes([block[0], block[1]]);
+                    let c1 = u16::from_le_bytes([block[2], block[3]]);
+                    if c0 > c1 { return false; }
+                    let indices = u32::from_le_bytes(block[4..8].try_into().unwrap());
+                    // В 3-цветном режиме альфа — индекс 3 (два бита 11): проверяем все 16 индексов блока разом.
+                    if full {
+                        return (indices & (indices >> 1)) & 0x5555_5555 != 0;
+                    }
+                    (0..16).any(|k| {
+                        i % columns * 4 + k % 4 < self.width as usize
+                            && i / columns * 4 + k / 4 < self.height as usize
+                            && (indices >> (2 * k)) & 3 == 3
+                    })
                 })
-            }),
+            }
             Format::Bc2 | Format::Bc3 => true,
             Format::Rgba8 => self.mips[0].chunks_exact(4).any(|p| p[3] < 250),
         }

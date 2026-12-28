@@ -931,6 +931,8 @@ pub struct Renderer {
     samples: u32,
     format: wgpu::TextureFormat,
     size: (u32, u32),
+    /// Главное меню: тяжёлые текстуры частиц грузятся фоном (см. `preload`).
+    main_menu: bool,
     background: wgpu::Color,
     globals: Globals,
     vehicle_sky_casters: Vec<((u32, u32), Mat4, Vec<usize>)>,
@@ -1237,24 +1239,46 @@ fn upload_texture(device: &wgpu::Device, queue: &wgpu::Queue, tex: &dds::Texture
         dds::Format::Rgba8 => wgpu::TextureFormat::Rgba8Unorm,
     };
     // Видеокарта без BC получает все уровни, распакованные в RGBA8 (AMD/NVIDIA/эмулятор — как есть, без распаковки).
-    let data: Vec<u8> = if bc { tex.mips.concat() } else { tex.decode_rgba_mips().concat() };
-    let faces = tex.faces.max(1);
-    let texture = device.create_texture_with_data(
-        queue,
-        &wgpu::TextureDescriptor {
-            label: None,
-            size: wgpu::Extent3d { width: tex.width, height: tex.height, depth_or_array_layers: faces },
-            mip_level_count: tex.mips.len() as u32 / faces,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING,
-            view_formats: &[],
-        },
-        // Кубическая карта лежит грань за гранью (в каждой все уровни) — `LayerMajor`.
-        if faces == 6 { wgpu::util::TextureDataOrder::LayerMajor } else { wgpu::util::TextureDataOrder::MipMajor },
-        &data,
-    );
+    // Пишем уровни прямо из `mips` (без склейки в один `Vec` и лишней копии): на UI и материалах это десятки-сотни МБ.
+    let levels: Vec<std::borrow::Cow<'_, [u8]>> = if bc {
+        tex.mips.iter().map(|m| std::borrow::Cow::Borrowed(m.as_slice())).collect()
+    } else {
+        tex.decode_rgba_mips().into_iter().map(|m| std::borrow::Cow::<[u8]>::Owned(m)).collect()
+    };
+    let faces = tex.faces.max(1) as usize;
+    let levels_per_face = (levels.len() / faces).max(1);
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: None,
+        size: wgpu::Extent3d { width: tex.width, height: tex.height, depth_or_array_layers: faces as u32 },
+        mip_level_count: levels_per_face as u32,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    let (block_w, block_h, block_bytes): (usize, usize, usize) = match tex.format {
+        dds::Format::Rgba8 => (1, 1, 4),
+        dds::Format::Bc1 => (4, 4, 8),
+        dds::Format::Bc2 | dds::Format::Bc3 => (4, 4, 16),
+    };
+    for face in 0..faces {
+        for level in 0..levels_per_face {
+            let mip_w = ((tex.width as usize) >> level).max(1);
+            let mip_h = ((tex.height as usize) >> level).max(1);
+            let (physical_w, physical_h) = if bc { (mip_w.div_ceil(block_w) * block_w, mip_h.div_ceil(block_h) * block_h) } else { (mip_w, mip_h) };
+            let bytes_per_row = ((physical_w / block_w) * block_bytes) as u32;
+            let rows = (physical_h / block_h) as u32;
+            if let Some(data) = levels.get(face * levels_per_face + level) {
+                queue.write_texture(
+                    wgpu::TexelCopyTextureInfo { texture: &texture, mip_level: level as u32, origin: wgpu::Origin3d { x: 0, y: 0, z: face as u32 }, aspect: wgpu::TextureAspect::All },
+                    data,
+                    wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(bytes_per_row), rows_per_image: Some(rows) },
+                    wgpu::Extent3d { width: physical_w as u32, height: physical_h as u32, depth_or_array_layers: 1 },
+                );
+            }
+        }
+    }
     let dimension = (faces == 6).then_some(wgpu::TextureViewDimension::Cube);
     texture.create_view(&wgpu::TextureViewDescriptor { dimension, ..Default::default() })
 }
@@ -2634,6 +2658,7 @@ impl Renderer {
             samples,
             format,
             size: (width, height),
+            main_menu: level.name.eq_ignore_ascii_case(&crate::main_menu_level(game)),
             // Фон залит цветом тумана: в него уходит и горизонт, и край купола неба.
             background: wgpu::Color { r: light.fog.x as f64, g: light.fog.y as f64, b: light.fog.z as f64, a: 1.0 },
             globals,
@@ -2792,12 +2817,24 @@ impl Renderer {
         // Модели и текстуры машин — в файловый кэш фоном (первая встреча машины не ждёт диск).
         crate::perf::warm(&game.root);
         let (textures, models) = self.particles.preload(game);
-        self.particle_pass.preload(&self.device, &self.queue, &textures);
+        let n_textures = textures.len();
+        if self.main_menu {
+            // В главном меню текстуры частиц до игры не нужны: грузим их в общий кэш текстур фоновым потоком
+            // (при первом эффекте на карте они уже готовы), не задерживая показ меню (~0,15 с на Android).
+            let (device, queue) = (self.device.clone(), self.queue.clone());
+            let _ = std::thread::Builder::new().name("частицы фоново".into()).spawn(move || {
+                for path in &textures {
+                    let _ = cached_particle_texture(&device, &queue, path);
+                }
+            });
+        } else {
+            self.particle_pass.preload(&self.device, &self.queue, &textures);
+        }
         for model in &models {
             self.cached(game, &(model.to_ascii_lowercase(), 0, 0));
         }
         let _ = crate::perf::take();
-        println!("заранее: частицы — {} текстур, {} моделей, {:.0} мс", textures.len(), models.len(), t.elapsed().as_secs_f64() * 1000.0);
+        println!("заранее: частицы — {} текстур, {} моделей, {:.0} мс", n_textures, models.len(), t.elapsed().as_secs_f64() * 1000.0);
     }
 
     /// Свет и туман погоды на время суток (`WeatherManager`): цвета, солнце, тени, туман, облака,
@@ -6292,7 +6329,7 @@ fn puddle_basin_texture(device: &wgpu::Device, queue: &wgpu::Queue, game: &Game,
     // Слой 0 — низина и наклон (`puddles::basin_map`), слой 1 — лужицы полотна дорог (`puddles::road_spot_cells`).
     // В `a` слоя 0 — держит ли грунт воду в узле (`Field::soil_map`): трава мокнет в луже, а её шейдер грунта не знает.
     let mut data = crate::puddles::basin_map(level.terrain.n, &level.terrain.heights);
-    for (texel, soil) in data.chunks_exact_mut(4).zip(crate::puddles::Field::new(game, level).soil_map()) {
+    for (texel, soil) in data.chunks_exact_mut(4).zip(crate::puddles::soil_texture(game, level)) {
         texel[3] = soil;
     }
     data.extend(crate::puddles::road_spot_cells(level.terrain.n, &level.road_spots));
@@ -6332,19 +6369,54 @@ fn tile_array_texture(device: &wgpu::Device, queue: &wgpu::Queue, game: &Game, l
     });
     // Слои палитры независимы: чтение DXT, распаковка, масштабирование и мипы — по потокам; запись в текстуру — здесь.
     let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).clamp(1, 8).min(layers as usize);
-    let layer_work = |layer: u32| -> (u32, Vec<Vec<u8>>, Option<String>) {
+    // Готовые мипы слоя кэшируются на процесс: палитры карт во многом общие (у mainmenu и r1m1 15 тайлов из 20),
+    // а декодирование DXT, масштабирование и мипы — самая долгая часть загрузки ландшафта.
+    fn cached_tile_mips(path: &std::path::Path, size: u32) -> Option<std::sync::Arc<Vec<Vec<u8>>>> {
+        use std::collections::HashMap;
+        use std::sync::{Arc, Mutex};
+        static CACHE: Mutex<Option<(HashMap<(std::path::PathBuf, u32), Option<Arc<Vec<Vec<u8>>>>>, usize)>> = Mutex::new(None);
+        let key = (std::path::PathBuf::from(path.to_string_lossy().to_ascii_lowercase()), size);
+        {
+            let mut guard = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+            let cache = guard.get_or_insert_with(|| (HashMap::new(), 0));
+            if let Some(hit) = cache.0.get(&key) {
+                return hit.clone();
+            }
+        }
+        let built: Option<(Arc<Vec<Vec<u8>>>, usize)> = dds::load(path).ok().map(|tex| {
+            let rgba = dds::resize_rgba(&tex.decode_rgba(), tex.width, tex.height, size);
+            let mips = dds::build_mips(size, size, rgba);
+            let bytes: usize = mips.iter().map(Vec::len).sum();
+            (Arc::new(mips), bytes)
+        });
+        let mut guard = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        let cache = guard.get_or_insert_with(|| (HashMap::new(), 0));
+        if let Some((mips, bytes)) = built {
+            if cache.1 + bytes > (64 << 20) {
+                cache.0.clear();
+                cache.1 = 0;
+            }
+            cache.1 += bytes;
+            cache.0.insert(key, Some(mips.clone()));
+            Some(mips)
+        } else {
+            cache.0.insert(key, None);
+            None
+        }
+    }
+    let layer_work = |layer: u32| -> (u32, std::sync::Arc<Vec<Vec<u8>>>, Option<String>) {
         let path = level.tiles.palette.get(layer as usize).map(|name| game.root.join("data/tiles").join(name.replace('\\', "/")));
-        let (rgba, missing) = match &path {
-            Some(path) => match dds::load(path) {
-                Ok(tex) => (dds::resize_rgba(&tex.decode_rgba(), tex.width, tex.height, size), None),
-                // Нет текстуры — нейтральный серый: tile * lightmap * 2 оставит чистый лайтмап.
-                Err(_) => (vec![128; (size * size * 4) as usize], Some(path.display().to_string())),
+        // Нет текстуры — нейтральный серый: tile * lightmap * 2 оставит чистый лайтмап.
+        let gray = || std::sync::Arc::new(dds::build_mips(size, size, vec![128; (size * size * 4) as usize]));
+        match &path {
+            Some(path) => match cached_tile_mips(path, size) {
+                Some(mips) => (layer, mips, None),
+                None => (layer, gray(), Some(path.display().to_string())),
             },
-            None => (vec![128; (size * size * 4) as usize], None),
-        };
-        (layer, dds::build_mips(size, size, rgba), missing)
+            None => (layer, gray(), None),
+        }
     };
-    let mut layers_data: Vec<(u32, Vec<Vec<u8>>, Option<String>)> = if threads <= 1 || layers <= 1 {
+    let mut layers_data: Vec<(u32, std::sync::Arc<Vec<Vec<u8>>>, Option<String>)> = if threads <= 1 || layers <= 1 {
         (0..layers).map(layer_work).collect()
     } else {
         std::thread::scope(|scope| {
