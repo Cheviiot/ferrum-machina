@@ -236,6 +236,7 @@ fn load_cursor(game: &Game) -> Option<(PathBuf, (f32, f32), (f32, f32), bool)> {
 }
 
 /// Фон панели (`BackGround`): текстура и повторяется ли она по ширине и высоте (иначе растянута).
+#[derive(Clone)]
 pub struct Background {
     name: String,
     texture: Option<PathBuf>,
@@ -244,6 +245,7 @@ pub struct Background {
 
 /// Рамка панели (`Frame`): полосы слева, сверху, справа, снизу и углы (лево-верх, право-верх,
 /// лево-низ, право-низ); толщина полос, размер углов, повторяются ли полосы.
+#[derive(Clone)]
 pub struct Frame {
     name: String,
     textures: [Option<PathBuf>; 8],
@@ -256,6 +258,7 @@ pub struct Frame {
 
 /// Панель (`Pane`): фон и рамка для состояний окна (обычное, нажатое, под мышью, выключенное);
 /// `inner_bg` — фон не заходит под рамку.
+#[derive(Clone)]
 pub struct Pane {
     bg: [Option<usize>; 4],
     frame: [Option<usize>; 4],
@@ -1601,6 +1604,18 @@ impl Ui {
     /// на фон и рамку по имени; при повторе имени берётся последнее.
     pub fn load_frames(&mut self, game: &Game) {
         let path = game.config_str("ui_pathToFrames").unwrap_or("data\\if\\frames\\frames.xml").to_string();
+        // Рамки/фоны/панели — общие для всех интерфейсов (`Ui::new` зовут меню, заставка и HUD на каждую карту);
+        // разбираем `frames_hd.xml` один раз на процесс и отдаём копии.
+        type Tables = (Vec<Frame>, Vec<Background>, HashMap<String, Pane>, HashMap<String, f32>);
+        static CACHE: std::sync::OnceLock<std::sync::Mutex<HashMap<(std::path::PathBuf, String), Tables>>> = std::sync::OnceLock::new();
+        let key = (game.root.clone(), path.clone());
+        if let Some((frames, backgrounds, panes, bars)) = CACHE.get_or_init(|| std::sync::Mutex::new(HashMap::new())).lock().unwrap_or_else(|e| e.into_inner()).get(&key).cloned() {
+            self.frames.extend(frames);
+            self.backgrounds.extend(backgrounds);
+            self.panes.extend(panes);
+            let _ = PANE_BARS.set(bars);
+            return;
+        }
         let Some(doc) = game_path(game, &path).and_then(|p| xml::load_shared(&p).ok()) else {
             println!("интерфейс: не прочитан {path}");
             return;
@@ -1610,10 +1625,13 @@ impl Ui {
         }
         let file = |e: &xml::Element, a: &str| e.attr(a).filter(|v| !v.trim().is_empty()).and_then(|v| game_path(game, v));
         let num = |e: &xml::Element, a: &str| e.attr(a).and_then(|v| v.trim().parse::<f32>().ok()).unwrap_or(0.0);
+        let mut frames = Vec::new();
+        let mut backgrounds = Vec::new();
+        let mut panes = HashMap::new();
         for e in section(&doc, "Frames") {
             let Some(name) = e.attr("name").filter(|n| !n.is_empty()) else { continue };
             let keys = ["bar_l", "bar_t", "bar_r", "bar_b", "corner_tl", "corner_tr", "corner_bl", "corner_br"];
-            self.frames.push(Frame {
+            frames.push(Frame {
                 name: name.to_string(),
                 textures: keys.map(|k| file(e, k)),
                 bar_width: num(e, "barTexWidth").trunc(),
@@ -1624,18 +1642,22 @@ impl Ui {
         }
         for e in section(&doc, "Backgrounds") {
             let Some(name) = e.attr("name").filter(|n| !n.is_empty()) else { continue };
-            self.backgrounds.push(Background { name: name.to_string(), texture: file(e, "file"), repeat: (num(e, "bgRepeatU") != 0.0, num(e, "bgRepeatV") != 0.0) });
+            backgrounds.push(Background { name: name.to_string(), texture: file(e, "file"), repeat: (num(e, "bgRepeatU") != 0.0, num(e, "bgRepeatV") != 0.0) });
         }
         for e in section(&doc, "Panes") {
             let Some(name) = e.attr("name").filter(|n| !n.is_empty()) else { continue };
-            let bg = ["bgOut", "bgDown", "bgOver", "bgDisable"].map(|k| e.attr(k).and_then(|n| self.backgrounds.iter().rposition(|b| b.name == n)));
-            let frame = ["frameOut", "frameDown", "frameOver", "frameDisable"].map(|k| e.attr(k).and_then(|n| self.frames.iter().rposition(|f| f.name == n)));
+            let bg = ["bgOut", "bgDown", "bgOver", "bgDisable"].map(|k| e.attr(k).and_then(|n| backgrounds.iter().rposition(|b| b.name == n)));
+            let frame = ["frameOut", "frameDown", "frameOver", "frameDisable"].map(|k| e.attr(k).and_then(|n| frames.iter().rposition(|f| f.name == n)));
             let inner_bg = e.attr("innerBg").is_some_and(|v| v.trim().eq_ignore_ascii_case("true") || v.trim() == "1");
-            self.panes.insert(name.to_string(), Pane { bg, frame, inner_bg });
+            panes.insert(name.to_string(), Pane { bg, frame, inner_bg });
         }
         // Ширины рамок панелей — данные игры, одни на все интерфейсы: их берёт `Wnd::client` (`GetFrameWidth`).
-        let bars: HashMap<String, f32> = self.panes.iter().map(|(n, p)| (n.clone(), p.frame[0].and_then(|f| self.frames.get(f)).map_or(0.0, |f| f.bar_used))).collect();
-        let _ = PANE_BARS.set(bars);
+        let bars: HashMap<String, f32> = panes.iter().map(|(n, p)| (n.clone(), p.frame[0].and_then(|f| frames.get(f)).map_or(0.0, |f| f.bar_used))).collect();
+        let _ = PANE_BARS.set(bars.clone());
+        self.frames.extend(frames.iter().cloned());
+        self.backgrounds.extend(backgrounds.iter().cloned());
+        self.panes.extend(panes.clone());
+        CACHE.get_or_init(|| std::sync::Mutex::new(HashMap::new())).lock().unwrap_or_else(|e| e.into_inner()).insert(key, (frames, backgrounds, panes, bars));
     }
 
     /// Прямоугольник `rect` окна (в его координатах) с текстурой, обрезанный по `clipped`

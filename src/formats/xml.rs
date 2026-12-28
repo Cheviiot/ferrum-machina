@@ -151,27 +151,25 @@ fn load_now(path: &Path) -> Result<Element> {
     parse(&read_text(path)?).with_context(|| format!("разбор {}", path.display()))
 }
 
-thread_local! {
-    /// Разобранные XML на потоке: окна интерфейса, схемы и таблицы читаются многократно (заставка, меню, карты),
-    /// а файлы игры за запуск не меняются. Перед выдачей сверяются размер и время изменения файла.
-    static PARSED: std::cell::RefCell<std::collections::HashMap<std::path::PathBuf, (u64, Option<std::time::SystemTime>, std::rc::Rc<Element>)>> = std::cell::RefCell::new(std::collections::HashMap::new());
-}
+/// Разобранные XML на процесс: окна интерфейса, схемы и таблицы читаются многократно (заставка, меню, карты)
+/// и из разных потоков (звук, UI, фоновые задачи); файлы игры за запуск не меняются. Перед выдачей сверяются
+/// размер и время изменения файла. `Element` только для чтения, поэтому общий `Arc`.
+static PARSED: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<std::path::PathBuf, (u64, Option<std::time::SystemTime>, std::sync::Arc<Element>)>>> = std::sync::OnceLock::new();
 
-/// Прочитать XML с кэшем разобранного дерева на потоке (только для чтения: дерево общее через `Rc`).
-pub fn load_shared(path: &Path) -> Result<std::rc::Rc<Element>> {
+/// Прочитать XML с общим кэшем разобранного дерева (только для чтения: дерево общее через `Arc`).
+pub fn load_shared(path: &Path) -> Result<std::sync::Arc<Element>> {
     let path = crate::ci::resolve(path);
     let meta = std::fs::metadata(&path).ok();
     let stamp = meta.as_ref().map(|m| (m.len(), m.modified().ok()));
-    if let Some((len, time, doc)) = PARSED.with(|c| c.borrow().get(&path).cloned()) {
+    let cache = PARSED.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+    if let Some((len, time, doc)) = cache.lock().unwrap_or_else(|e| e.into_inner()).get(&path).cloned() {
         if Some((len, time)) == stamp {
             return Ok(doc);
         }
     }
-    let doc = std::rc::Rc::new(crate::perf::file(crate::perf::Disk::Xml, &path, || load_now(&path))?);
+    let doc = std::sync::Arc::new(crate::perf::file(crate::perf::Disk::Xml, &path, || load_now(&path))?);
     if let Some((len, time)) = stamp {
-        PARSED.with(|c| {
-            c.borrow_mut().insert(path, (len, time, doc.clone()));
-        });
+        cache.lock().unwrap_or_else(|e| e.into_inner()).insert(path, (len, time, doc.clone()));
     }
     Ok(doc)
 }

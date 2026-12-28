@@ -587,7 +587,6 @@ impl Menu {
     }
 
     pub fn new(game: &Game, settings: Settings, bindings: Bindings) -> Menu {
-        let mut ui = { let (w, h) = crate::ui::layout::space(); Ui::new(game, "mainmenu", w, h) };
         let list = game.config_str("pathToUiWindows").map(str::to_string).unwrap_or_else(|| "data\\if\\dialogs_16_9\\uiwindows.xml".into());
         let mut files: HashMap<String, String> = HashMap::new();
         if let Some(doc) = super::game_path(game, &list).and_then(|p| crate::formats::xml::load_shared(&p).ok()) {
@@ -601,6 +600,29 @@ impl Menu {
                 }
             }
         }
+        // Разбор XML окон меню — параллельно сборке `Ui::new` (там свои XML: рамки/шрифты/схема): все окна
+        // дальше берутся из общего кэша `xml::load_shared` без повторного разбора на главном потоке.
+        let classes = [
+            "MainMenuUI", "RequestDifficultyWnd", "OptionsWnd", "VideoOptionsWnd", "SoundOptionsWnd",
+            "ControlOptionsWnd", "GameOptionsWnd", "BindKeysWnd", "SaveWnd", "CreditsWnd", "ChangeProfileWnd",
+            "NewProfileWnd", "IW_WND_NEW_PROFILE_ALONE", "LoadWnd",
+        ];
+        let window_paths: Vec<std::path::PathBuf> = classes.iter().filter_map(|c| files.get(*c)).filter_map(|f| super::game_path(game, f)).collect();
+        let mut ui = std::thread::scope(|scope| {
+            let chunk = window_paths.len().div_ceil(std::thread::available_parallelism().map_or(1, |n| n.get()).clamp(1, 8)).max(1);
+            let handles: Vec<_> = window_paths.chunks(chunk).map(|part| {
+                scope.spawn(move || {
+                    for path in part {
+                        let _ = crate::formats::xml::load_shared(path);
+                    }
+                })
+            }).collect();
+            let ui = { let (w, h) = crate::ui::layout::space(); Ui::new(game, "mainmenu", w, h) };
+            for h in handles {
+                let _ = h.join();
+            }
+            ui
+        });
         let root = ui.root;
         let mut load = |ui: &mut Ui, class: &str| -> Option<usize> {
             let w = ui.load(game, files.get(class)?, root)?;
