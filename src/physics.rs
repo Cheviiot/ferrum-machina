@@ -1019,8 +1019,10 @@ impl Physics {
             let place = iso(p.pos, p.rot);
             let mut added = Vec::with_capacity(list.len());
             for (shape, local) in list.iter() {
-                let collider = ColliderBuilder::new(shape.clone()).position(place * *local).friction(0.8).mass_properties(NO_MASS);
-                let handle = self.colliders.insert_with_parent(collider, self.world_body, &mut self.bodies);
+                // Неподвижный коллайдер без родительского тела: в Rapier такой коллайдер статичен, а
+                // `insert_with_parent` на каждую из тысяч деталей перебирал список коллайдеров `world_body` (~0,1 с).
+                let collider = ColliderBuilder::new(shape.clone()).position(place * *local).friction(0.8).mass_properties(NO_MASS).build();
+                let handle = self.colliders.insert(collider);
                 self.solid_colliders.insert(handle, index);
                 added.push(handle);
                 count += 1;

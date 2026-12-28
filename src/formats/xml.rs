@@ -18,9 +18,11 @@ pub struct Element {
 impl Element {
     /// Атрибут по имени; регистр имени движок не различает.
     pub fn attr(&self, name: &str) -> Option<&str> {
+        // Имена в разметке игры почти всегда в том же регистре, что и запрос: точное совпадение проверяем первым.
         self.attrs
             .iter()
-            .find(|(k, _)| k.eq_ignore_ascii_case(name))
+            .find(|(k, _)| k == name)
+            .or_else(|| self.attrs.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)))
             .map(|(_, v)| v.as_str())
     }
 
@@ -45,7 +47,7 @@ impl Element {
     }
 
     pub fn child(&self, name: &str) -> Option<&Element> {
-        self.children.iter().find(|c| c.name.eq_ignore_ascii_case(name))
+        self.children.iter().find(|c| c.name == name).or_else(|| self.children.iter().find(|c| c.name.eq_ignore_ascii_case(name)))
     }
 }
 

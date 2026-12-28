@@ -90,7 +90,7 @@ const UI_SAME_SOUND: std::time::Duration = std::time::Duration::from_millis(60);
 impl Audio {
     pub fn new(game: &Game, settings: &Settings) -> Audio {
         let mut controls = HashMap::new();
-        if let Ok(doc) = crate::formats::xml::load(&game.root.join("data/if/frames/uiSchema2.xml")) {
+        if let Ok(doc) = crate::formats::xml::load_shared(&game.root.join("data/if/frames/uiSchema2.xml")) {
             let schema = doc.child("schema").unwrap_or(&doc);
             for s in schema.children_named("Sounds").flat_map(|n| n.children_named("SoundInfo")) {
                 let (Some(name), Some(file)) = (s.attr("Name").map(str::trim).filter(|v| !v.is_empty()), s.attr("File").map(str::trim).filter(|v| !v.is_empty())) else { continue };

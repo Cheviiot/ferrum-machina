@@ -924,7 +924,7 @@ impl World {
                 self.saved_triggers.insert(obj.attr("Name").unwrap_or("").to_string(), crate::save::trigger_state(obj));
                 continue;
             }
-            let class = game.prototype_attr(&prototype, "Class").unwrap_or("").to_string();
+            let class = self.classes.get(&prototype.to_ascii_lowercase()).cloned().unwrap_or_default();
             let pos = obj.attr_floats("Pos").filter(|v| v.len() >= 3).map_or(Vec3::ZERO, |v| Vec3::new(v[0], v[1], v[2]));
             let rot = obj.attr_floats("Rot").filter(|v| v.len() >= 4).map_or(Quat::IDENTITY, |v| Quat::from_xyzw(v[0], v[1], v[2], v[3]).normalize());
             let kind = kind_of_class(&class);

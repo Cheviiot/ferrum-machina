@@ -244,42 +244,48 @@ impl UiPass {
     /// Чтение/декодирование/загрузка независимых картинок — параллельно (на Android 600–1700 путей и ~0,9 с
     /// в один поток); вставка в кэш — после потоков, на этом потоке.
     pub fn preload(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, ui: &Ui, paths: impl IntoIterator<Item = PathBuf>) {
-        use std::task::Poll;
         let all: Vec<PathBuf> = paths.into_iter().collect();
-        let mut seen = std::collections::HashSet::new();
-        let todo: Vec<PathBuf> = all.iter().filter(|p| !self.textures.contains_key(*p) && seen.insert((*p).clone())).cloned().collect();
-        if !todo.is_empty() {
-            let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).clamp(1, 8).min(todo.len());
-            if threads <= 1 {
-                for path in todo {
-                    let loaded = self.load_texture(device, queue, &path, true);
-                    if let Poll::Ready(texture) = loaded {
-                        self.textures.insert(path, texture);
-                    }
-                }
-            } else {
-                let chunk = todo.len().div_ceil(threads);
-                let results: Vec<(PathBuf, Poll<Option<Texture>>)> = std::thread::scope(|scope| {
-                    let mut handles = Vec::new();
-                    for part in todo.chunks(chunk) {
-                        let this = &*self;
-                        handles.push(scope.spawn(move || part.iter().map(|p| (p.clone(), this.load_texture(device, queue, p, true))).collect::<Vec<_>>()));
-                    }
-                    handles.into_iter().flat_map(|h| h.join().unwrap_or_default()).collect()
-                });
-                for (path, loaded) in results {
-                    if let Poll::Ready(texture) = loaded {
-                        self.textures.insert(path, texture);
-                    }
-                }
-            }
-        }
+        self.preload_paths(device, queue, &all);
         let mut sizes = ui.texture_sizes.borrow_mut();
         for path in all {
             if let Some(texture) = self.textures.get(&path) {
                 sizes.insert(path, texture.as_ref().map_or((1.0, 1.0), |t| t.size));
             } else {
                 sizes.insert(path, (1.0, 1.0));
+            }
+        }
+    }
+
+    /// Загрузить текстуры по путям в кэш без обновления размеров `Ui` (для фоновой загрузки в другом потоке).
+    pub fn preload_paths(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, all: &[PathBuf]) {
+        use std::task::Poll;
+        let mut seen = std::collections::HashSet::new();
+        let todo: Vec<PathBuf> = all.iter().filter(|p| !self.textures.contains_key(*p) && seen.insert((*p).clone())).cloned().collect();
+        if todo.is_empty() {
+            return;
+        }
+        let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).clamp(1, 8).min(todo.len());
+        if threads <= 1 {
+            for path in todo {
+                let loaded = self.load_texture(device, queue, &path, true);
+                if let Poll::Ready(texture) = loaded {
+                    self.textures.insert(path, texture);
+                }
+            }
+        } else {
+            let chunk = todo.len().div_ceil(threads);
+            let results: Vec<(PathBuf, Poll<Option<Texture>>)> = std::thread::scope(|scope| {
+                let mut handles = Vec::new();
+                for part in todo.chunks(chunk) {
+                    let this = &*self;
+                    handles.push(scope.spawn(move || part.iter().map(|p| (p.clone(), this.load_texture(device, queue, p, true))).collect::<Vec<_>>()));
+                }
+                handles.into_iter().flat_map(|h| h.join().unwrap_or_default()).collect()
+            });
+            for (path, loaded) in results {
+                if let Poll::Ready(texture) = loaded {
+                    self.textures.insert(path, texture);
+                }
             }
         }
     }

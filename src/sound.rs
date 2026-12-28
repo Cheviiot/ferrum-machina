@@ -391,7 +391,7 @@ impl Sound {
     pub fn new(game: &Game, device: Option<&str>) -> Sound {
         let mut groups = Vec::new();
         let path = game.config_str("snd_pathToSoundGroups").unwrap_or("data\\sounds\\SoundGroups.xml").to_string();
-        if let Ok(doc) = crate::formats::xml::load(&game.resolve(&path)) {
+        if let Ok(doc) = crate::formats::xml::load_shared(&game.resolve(&path)) {
             for g in doc.children_named("group") {
                 load_group(g, None, &mut groups);
             }
@@ -399,7 +399,7 @@ impl Sound {
         let group_ids: HashMap<String, usize> = groups.iter().enumerate().map(|(i, g)| (g.name.to_ascii_uppercase(), i)).collect();
         let mut items = HashMap::new();
         let path = game.config_str("snd_pathToSounds").unwrap_or("data\\sounds\\sounds.xml").to_string();
-        if let Ok(doc) = crate::formats::xml::load(&game.resolve(&path)) {
+        if let Ok(doc) = crate::formats::xml::load_shared(&game.resolve(&path)) {
             for m in doc.children_named("model") {
                 let Some(id) = m.attr("id") else { continue };
                 let group = m.attr("group").and_then(|g| group_ids.get(&g.to_ascii_uppercase())).copied().unwrap_or(GROUP_3D.min(groups.len().saturating_sub(1)));

@@ -47,7 +47,8 @@ impl Splash {
         }
         let label = ui.find(wnd, "lblText");
         if let Some(l) = label {
-            ui.wnds[l].caption = String::new();
+            // У главного меню надпись «Загрузка» видна сразу с первым кадром заставки.
+            ui.wnds[l].caption = if main_menu { ui.string("MainMenuLoading") } else { String::new() };
         }
         Some(Splash { ui, bar, label, num, cur: -1, text: String::new(), main_menu })
     }

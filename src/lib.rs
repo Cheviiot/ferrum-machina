@@ -1933,7 +1933,20 @@ impl App {
         window.set_cursor_visible(false);
         // Шрифты Windows — растром под экран (#96), до сборки меню и интерфейса езды.
         ui::text::set_screen_height(height);
-        let mut menu = ui::menu::Menu::new(&self.game, settings, self.bindings.clone());
+        let instance = graphics_instance();
+        let surface = instance.create_surface(window.clone())?;
+        // Меню (главный поток), звук и устройство Vulkan (соседние потоки) готовятся одновременно: они друг от
+        // друга не зависят, а вместе на эмуляторе/телефоне занимают ~0,5 с холодного старта.
+        let (mut menu, audio, gpu) = std::thread::scope(|scope| {
+            let game = &self.game;
+            let bindings = self.bindings.clone();
+            let h_gpu = scope.spawn(|| pollster::block_on(render::create_device(&instance, Some(&surface))));
+            let menu = ui::menu::Menu::new(game, settings, bindings);
+            let audio = audio::Audio::new(game, &menu.settings);
+            let gpu = h_gpu.join().unwrap_or_else(|_| std::panic::resume_unwind(Box::new("поток видеокарты")));
+            (menu, audio, gpu)
+        });
+        let (adapter, device, queue) = gpu?;
         let mut modes: Vec<(u32, u32)> = window.current_monitor().map(|m| m.video_modes().map(|v| (v.size().width, v.size().height)).collect()).unwrap_or_default();
         modes.sort();
         modes.dedup();
@@ -1947,11 +1960,8 @@ impl App {
         } else {
             menu.start_game();
         }
-        self.audio = Some(audio::Audio::new(&self.game, &menu.settings));
+        self.audio = Some(audio);
         self.menu = Some(menu);
-        let instance = graphics_instance();
-        let surface = instance.create_surface(window.clone())?;
-        let (adapter, device, queue) = pollster::block_on(render::create_device(&instance, Some(&surface)))?;
         let info = adapter.get_info();
         if let Some(out) = self.frame_trace.as_mut() {
             out.meta("адаптер", &format!("{info:?}"));
@@ -2008,12 +2018,21 @@ impl App {
         }
         render::loader::set_async(false);
         let main_menu = self.level.name.eq_ignore_ascii_case(&main_menu_level(&self.game));
-        let mut screen = ui::splash::Splash::new(&self.game, &self.level.name, LOAD_STAGES, main_menu).map(|s| ui::splash::Screen::new(s, &device, &queue, config.format));
-        if let Some(s) = screen.as_mut() {
-            s.present(&surface);
-        }
         let graphics = self.menu.as_ref().map_or_else(graphics::Graphics::default, |m| m.settings.graphics);
         let (game, level, args) = (&self.game, &self.level, &self.args);
+        // Заставку создаём и показываем на главном потоке, а рендер мира собираем в соседнем потоке: создание
+        // проходов/шейдеров и конвейеров (~1 с на эмуляторе) идёт одновременно с первым кадром заставки.
+        let (mut screen, renderer_res) = std::thread::scope(|scope| {
+            let (dev, q, fmt, size) = (device.clone(), queue.clone(), config.format, (config.width, config.height));
+            let h = scope.spawn(move || Renderer::new(dev, q, fmt, size, game, level, args.fog, graphics));
+            let mut screen = ui::splash::Splash::new(game, &level.name, LOAD_STAGES, main_menu).map(|s| ui::splash::Screen::new(s, &device, &queue, config.format));
+            if let Some(s) = screen.as_mut() {
+                s.present(&surface);
+            }
+            let renderer = h.join().unwrap_or_else(|_| std::panic::resume_unwind(Box::new("поток рендера")));
+            (screen, renderer)
+        });
+        let mut renderer = renderer_res?;
         let built = loading::scope(
             &mut |p, s| {
                 if let Some(screen) = screen.as_mut() {
@@ -2021,7 +2040,6 @@ impl App {
                 }
             },
             || -> Result<_> {
-                let mut renderer = Renderer::new(device, queue, config.format, (config.width, config.height), game, level, args.fog, graphics)?;
                 print_info(level, Some(&renderer));
                 stage_world();
                 let mut drive = Drive::new(game, level, &mut renderer, args.car, &args.outfit);
