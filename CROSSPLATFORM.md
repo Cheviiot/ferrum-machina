@@ -214,6 +214,13 @@ cargo test  --profile fast --target-dir target/agent -- --test-threads=1
   `859dd3d2c8e1fbc91d4f6fbd626151d521d0a79705bc47b1d770c8d237cf935a` (825 647 392 байт) в `target/local` и umbrel;
   цель ≤1 с на реальном устройстве подтверждена.
 
+  **29.12, лайтмап и вид земли:** причина «зимнего»/выцветшего вида — регистр имён в `weatherdetail.xml`:
+  `lightmap_dayTime_r1m1.dds` против файла `lightmap_daytime_r1m1.dds`; на Android/Linux `is_file()` отбрасывал лайтмап
+  и облака. `Level::load` и `Weather::lightmap_at`/`clouds_at`/`stars` разрешают пути через `ci::resolve`. На эмуляторе
+  лайтмап загружается, нативный `--shot r1m1` `b87e84e9…`, 209 тестов; APK
+  `400423062a0b207c5e24e2488da31efa7e8828b694c508e8bb389638e7352da6` (825 647 904 байт) в `target/local` и umbrel;
+  на Poco установить не успели (телефон отключился) — вид на устройстве не проверен.
+
 Ещё не проверено вживую: окно/ввод/захват мыши и звук на Linux (Wayland/X11), живые окна Windows/macOS,
 звук на реальном Android-устройстве на слух (поток открывается в фоне, лог `звук: default, 44100 Гц` видели).
 

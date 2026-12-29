@@ -1054,7 +1054,11 @@ impl Weather {
     /// Лайтмап погоды `kind` на время суток.
     pub fn lightmap_at(&self, level_dir: &Path, kind: usize, day_time: usize) -> Option<PathBuf> {
         let name = &self.kinds[kind].lightmaps[day_time];
-        Some(level_dir.join(name)).filter(|p| !name.is_empty() && p.is_file())
+        if name.is_empty() {
+            return None;
+        }
+        let path = crate::ci::resolve(&level_dir.join(name));
+        path.is_file().then_some(path)
     }
 
     pub fn clouds(&self, game: &Game) -> Option<PathBuf> {
@@ -1063,11 +1067,19 @@ impl Weather {
 
     pub fn clouds_at(&self, game: &Game, kind: usize, day_time: usize) -> Option<PathBuf> {
         let name = &self.kinds[kind].clouds[day_time];
-        Some(game.root.join("data/weathertexs").join(name)).filter(|p| !name.is_empty() && p.is_file())
+        if name.is_empty() {
+            return None;
+        }
+        let path = crate::ci::resolve(&game.root.join("data/weathertexs").join(name));
+        path.is_file().then_some(path)
     }
 
     pub fn stars(&self, game: &Game) -> Option<PathBuf> {
-        Some(game.root.join("data/weathertexs").join(&self.stars)).filter(|p| !self.stars.is_empty() && p.is_file())
+        if self.stars.is_empty() {
+            return None;
+        }
+        let path = crate::ci::resolve(&game.root.join("data/weathertexs").join(&self.stars));
+        path.is_file().then_some(path)
     }
 }
 

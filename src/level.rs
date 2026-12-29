@@ -825,9 +825,14 @@ impl Level {
 
         let weather = keys.get("WEATHERTYPE").cloned().unwrap_or_default();
         let detail = file("WEATHERDETAIL", "weatherdetail.xml");
-        let lightmap = weather_detail(&detail, &weather, "day", "LightmapTexture").map(|f| dir.join(f)).filter(|p| p.is_file());
+        // Пути в `weatherdetail.xml` записаны под Windows и регистром не совпадают с файлами на Android/Linux
+        // (`lightmap_dayTime_r1m1.dds` против `lightmap_daytime_r1m1.dds`): без `ci::resolve` лайтмап и облака
+        // молча терялись, и земля/трава выглядели выцветшими, «зимними», без запечённого света времени суток.
+        let lightmap = weather_detail(&detail, &weather, "day", "LightmapTexture")
+            .map(|f| crate::ci::resolve(&dir.join(f)))
+            .filter(|p| p.is_file());
         let clouds = weather_detail(&detail, &weather, "day", "CloudsTexture")
-            .map(|f| game.root.join("data/weathertexs").join(f))
+            .map(|f| crate::ci::resolve(&game.root.join("data/weathertexs").join(f)))
             .filter(|p| p.is_file());
         let light = load_light(game, &keys, &weather, "day");
         // Купол неба: ширина по размеру уровня в патчах, высота — через делитель карты и погоды.
