@@ -456,6 +456,15 @@ fn android_resume_read(root: &std::path::Path) -> Option<PathBuf> {
     dir.join("maps").join("currentmap.xml").is_file().then_some(dir)
 }
 
+/// Имя карты из `currentmap.xml` сейва (без полного разбора сейва): им заполняется `args.map` при холодном
+/// продолжении с автосейва, иначе `init` грузил пустую карту.
+fn resume_map_name(dir: &std::path::Path) -> Option<String> {
+    let doc = crate::formats::xml::load(&dir.join("maps").join("currentmap.xml")).ok()?;
+    let general = if doc.name.eq_ignore_ascii_case("General") { doc } else { doc.child("General")?.clone() };
+    let map = general.attr("MapName")?.trim();
+    (!map.is_empty()).then(|| map.to_string())
+}
+
 /// Точка входа Android-библиотеки (`cdylib`, NativeActivity): `android_main(app)`.
 #[cfg(target_os = "android")]
 #[no_mangle]
@@ -3139,10 +3148,26 @@ impl ApplicationHandler for App {
             }
         }
         if self.state.is_none() {
-            let resuming = self.resume_save.is_some();
+            let mut resuming = self.resume_save.is_some();
             // После возврата из фона (или убийства процесса в фоне) сразу продолжаем игру с автосейва.
+            // Карту берём из самого сейва: без неё `init` не знал бы, какую карту грузить до `load_save`
+            // (раньше при пустой карте запуск падал на `data/maps/.ssl`).
             if resuming {
-                self.args.menu = false;
+                let map = self.resume_save.as_deref().and_then(resume_map_name);
+                match map {
+                    Some(map) => {
+                        self.args.map = map;
+                        self.args.menu = false;
+                    }
+                    None => {
+                        self.resume_save = None;
+                        resuming = false;
+                    }
+                }
+            }
+            if !resuming {
+                self.args.menu = true;
+                self.resume_save = None;
             }
             match self.init(event_loop) {
                 Ok(boot) => {
